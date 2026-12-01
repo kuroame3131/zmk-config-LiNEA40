@@ -1,5 +1,7 @@
 #include <zephyr/bluetooth/gatt.h>
 #include <zephyr/sys/byteorder.h>
+#include <zmk/ble.h>
+#include <zmk/events/position_state_changed.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/layer_state_changed.h>
 #include <zmk/keymap.h>
@@ -22,11 +24,53 @@ static ssize_t chunk_read(struct bt_conn *conn, const struct bt_gatt_attr *attr,
 
 #define LAYOUT_CHUNK(i) BT_GATT_CHARACTERISTIC(UUID(2), BT_GATT_CHRC_READ, BT_GATT_PERM_READ_ENCRYPT, chunk_read, NULL, ((struct chunk[]){{chunk_##i, sizeof(chunk_##i)}}))
 
+static uint64_t pressed;
+static struct k_spinlock pressed_lock;
+
+static ssize_t keys_read(struct bt_conn *conn, const struct bt_gatt_attr *attr,
+                         void *buf, uint16_t len, uint16_t offset) {
+    struct bt_conn *active = zmk_ble_active_profile_conn();
+    bool allowed = active && conn == active;
+    if (active) bt_conn_unref(active);
+    if (!allowed) return BT_GATT_ERR(BT_ATT_ERR_AUTHORIZATION);
+    uint8_t state[8];
+    k_spinlock_key_t lock = k_spin_lock(&pressed_lock);
+    sys_put_le64(pressed, state);
+    k_spin_unlock(&pressed_lock, lock);
+    return bt_gatt_attr_read(conn, attr, buf, len, offset, state, sizeof(state));
+}
+
 BT_GATT_SERVICE_DEFINE(linea_overlay, BT_GATT_PRIMARY_SERVICE(UUID(0)),
     BT_GATT_CHARACTERISTIC(UUID(1), BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
                            BT_GATT_PERM_READ_ENCRYPT, state_read, NULL, NULL),
     BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT),
-    LAYOUT_ATTRS);
+    LAYOUT_ATTRS,
+    BT_GATT_CHARACTERISTIC(UUID(3), BT_GATT_CHRC_READ | BT_GATT_CHRC_NOTIFY,
+                           BT_GATT_PERM_READ_ENCRYPT, keys_read, NULL, NULL),
+    BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT));
+
+/* Observe the original edge before combos and hold-taps can capture it.
+ * Replayed events use raise_at/raise_after and must not light a second time. */
+int __real_zmk_event_manager_raise(zmk_event_t *event);
+int __wrap_zmk_event_manager_raise(zmk_event_t *event) {
+    const struct zmk_position_state_changed *p = as_zmk_position_state_changed(event);
+    if (p && p->position < 41) {
+        uint8_t state[8];
+        uint64_t bit = UINT64_C(1) << p->position;
+        k_spinlock_key_t lock = k_spin_lock(&pressed_lock);
+        pressed = p->state ? (pressed | bit) : (pressed & ~bit);
+        sys_put_le64(pressed, state);
+        k_spin_unlock(&pressed_lock, lock);
+        struct bt_conn *conn = zmk_ble_active_profile_conn();
+        if (conn) {
+            const struct bt_gatt_attr *attr = &linea_overlay.attrs[linea_overlay.attr_count - 2];
+            if (bt_gatt_is_subscribed(conn, attr, BT_GATT_CCC_NOTIFY))
+                bt_gatt_notify(conn, attr, state, sizeof(state));
+            bt_conn_unref(conn);
+        }
+    }
+    return __real_zmk_event_manager_raise(event);
+}
 
 static int layer_changed(const zmk_event_t *event) {
     uint8_t state[4];
