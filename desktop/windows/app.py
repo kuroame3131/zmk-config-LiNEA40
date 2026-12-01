@@ -1,4 +1,6 @@
 import asyncio
+import multiprocessing as mp
+from contextlib import suppress
 import json
 import queue
 import threading
@@ -16,14 +18,139 @@ want_keys = threading.Event()
 want_keys.set()
 
 
-async def follow():
+
+
+class WorkerEvents:
+    def __init__(self, pipe):
+        self.pipe = pipe
+        self.lock = threading.Lock()
+
+    def put(self, event):
+        with self.lock, suppress(BrokenPipeError, EOFError, OSError):
+            self.pipe.send(event)
+
+
+class KeyPreference:
+    def __init__(self, pipe, enabled):
+        self.pipe, self.enabled = pipe, enabled
+
+    def is_set(self):
+        while self.pipe.poll():
+            self.enabled = self.pipe.recv()
+        return self.enabled
+
+
+def ble_worker(pipe, enabled, attempt):
+    global events, want_keys
+    events = WorkerEvents(pipe)
+    want_keys = KeyPreference(pipe, enabled)
+    try:
+        asyncio.run(follow(attempt))
+    except Exception as exc:
+        events.put(("offline", "Bluetooth接続エラー · " + str(exc)))
+    finally:
+        pipe.close()
+
+
+class Connection:
+    """Keep Windows driver calls outside Tk, including cancellation and cleanup."""
+    def __init__(self, root):
+        self.root = root
+        self.process = self.pipe = None
+        self.attempt = 0
+        self.next_try = 0
+        self.last_tick = time.time()
+        self.enabled = want_keys.is_set()
+        self.status = "機器を検索中"
+        self.timer = root.after(0, self.tick)
+
+    def retire(self):
+        if self.pipe:
+            self.pipe.close()
+            self.pipe = None
+        if self.process is not None and self.process.is_alive():
+            self.process.kill()
+
+    def reconnect(self):
+        self.retire()
+        self.next_try = 0
+        events.put(("offline", "再接続中"))
+
+    def close(self):
+        self.root.after_cancel(self.timer)
+        self.retire()
+        self.root.destroy()
+
+    def start(self):
+        ctx = mp.get_context("spawn")
+        pipe, child = ctx.Pipe()
+        self.enabled = want_keys.is_set()
+        proc = ctx.Process(target=ble_worker, args=(child, self.enabled, self.attempt), daemon=True)
+        try:
+            proc.start()
+        except Exception:
+            pipe.close()
+            raise
+        finally:
+            child.close()
+        self.process, self.pipe = proc, pipe
+        self.attempt += 1
+        self.status = "機器を検索中"
+        self.deadline = time.monotonic() + 25
+        events.put(("offline", self.status))
+
+    def tick(self):
+        now = time.monotonic()
+        wall = time.time()
+        if abs(wall - self.last_tick) > 20:
+            self.reconnect()
+        self.last_tick = wall
+        try:
+            if self.process is not None and not self.pipe and not self.process.is_alive():
+                self.process.join(0)
+                self.process.close()
+                self.process = None
+            if self.process is None and now >= self.next_try:
+                self.start()
+            if self.pipe:
+                for _ in range(256):
+                    if not self.pipe.poll():
+                        break
+                    kind, value = self.pipe.recv()
+                    if kind == "pulse":
+                        self.status = "レイヤー状態を確認中"
+                    if kind in ("stage", "pulse", "layout"):
+                        self.deadline = now + 25
+                    if kind == "stage":
+                        self.status = value
+                        events.put(("offline", value))
+                    elif kind == "offline" or kind == "missing":
+                        self.next_try = float("inf") if kind == "missing" else now + 4
+                        events.put(("offline", value))
+                        self.retire()
+                        break
+                    elif kind != "pulse":
+                        events.put((kind, value))
+                if self.pipe and self.enabled != want_keys.is_set():
+                    self.enabled = want_keys.is_set()
+                    self.pipe.send(self.enabled)
+                if self.pipe and now >= self.deadline:
+                    raise TimeoutError(self.status + " · 応答待ちがタイムアウト")
+        except (OSError, EOFError, RuntimeError) as exc:
+            self.retire()
+            self.next_try = now + 4
+            events.put(("offline", (str(exc) or "Bluetooth接続終了") + " · 自動再試行"))
+        self.timer = self.root.after(50, self.tick)
+
+
+async def follow(attempt=0):
     try:
         from winrt.windows.devices.bluetooth import BluetoothLEDevice, BluetoothCacheMode
         from winrt.windows.devices.enumeration import DeviceInformation
         from winrt.windows.devices.bluetooth.genericattributeprofile import (
             GattClientCharacteristicConfigurationDescriptorValue as CCC, GattCommunicationStatus)
     except ImportError:
-        events.put(("offline", "手動プレビュー · 実機接続は Setup.cmd を実行"))
+        events.put(("missing", "手動プレビュー · 実機接続は Setup.cmd を実行"))
         return
     uncached = BluetoothCacheMode.UNCACHED
 
@@ -42,16 +169,20 @@ async def follow():
         try:
             selector = BluetoothLEDevice.get_device_selector_from_pairing_state(True)
             paired = await DeviceInformation.find_all_async_aqs_filter(selector)
-            info = next((item for item in paired if "linea40" in item.name.lower()), None)
+            matches = [item for item in paired if "linea40" in item.name.lower()]
+            info = matches[attempt % len(matches)] if matches else None
             if info is None:
                 raise OSError("WindowsのBluetooth設定でLiNEA40をペアリングしてください")
+            events.put(("stage", "LiNEA40 に接続中"))
             device = await BluetoothLEDevice.from_id_async(info.id)
             if not device:
                 raise OSError("LiNEA40 に接続できません")
+            events.put(("stage", "通知サービスを検索中"))
             services = require(await device.get_gatt_services_for_uuid_with_cache_mode_async(SERVICE, uncached)).services
             if not services:
                 raise OSError("通知サービス待機中 · 右手のファームを確認")
             service = services[0]
+            events.put(("stage", "配列を受信中"))
             chars = require(await service.get_characteristics_with_cache_mode_async(uncached)).characteristics
             blocks = {}
             total = 0
@@ -120,6 +251,7 @@ async def follow():
                 value = await read(char)
                 if len(value) != 4:
                     raise ValueError("レイヤー状態を取得できません")
+                events.put(("pulse", None))
                 if version[0] == before:
                     events.put(("mask", int.from_bytes(value, "little")))
                 if keys_token is not None:
@@ -129,17 +261,16 @@ async def follow():
                         events.put(("keys", int.from_bytes(sample, "little")))
         except Exception as exc:
             events.put(("offline", "未接続 · " + str(exc)))
+            return
         finally:
             gate[0] = False
-            if keys_token is not None:
-                keys.remove_value_changed(keys_token)
-            if token is not None:
-                char.remove_value_changed(token)
-            if service:
-                service.close()
-            if device:
-                device.close()
-        await asyncio.sleep(4)
+            for obj, action, args in ((keys, "remove_value_changed", (keys_token,)),
+                                      (char, "remove_value_changed", (token,)),
+                                      (service, "close", ()), (device, "close", ())):
+                if obj is not None and None not in args:
+                    with suppress(Exception):
+                        getattr(obj, action)(*args)
+        return
 
 
 LABELS = json.loads((HERE / "jis_labels.json").read_text("utf-8"))
@@ -224,6 +355,7 @@ class Overlay:
         self.key_toggle = ttk.Checkbutton(bar, text="押下表示", variable=self.show_keys,
                                           command=self.toggle_keys)
         self.key_toggle.pack(side="right", padx=4)
+        ttk.Button(bar, text="再接続", command=lambda: self.connection.reconnect()).pack(side="right", padx=4)
         self.show_combos = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="コンボ", variable=self.show_combos, command=self.draw).pack(side="right")
         self.detail = tk.Label(root, bg="#182326", fg="#aee1d3", font=("Yu Gothic UI", 10))
@@ -388,6 +520,7 @@ class Overlay:
 
 if __name__ == "__main__":
     root = tk.Tk()
-    Overlay(root)
-    threading.Thread(target=lambda: asyncio.run(follow()), daemon=True).start()
+    ui = Overlay(root)
+    ui.connection = Connection(root)
+    root.protocol("WM_DELETE_WINDOW", ui.connection.close)
     root.mainloop()

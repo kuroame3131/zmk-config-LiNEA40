@@ -2,7 +2,6 @@
 setlocal
 cd /d "%~dp0"
 set "layer_env=%LOCALAPPDATA%\LiNEA40-Overlay\venv311"
-if exist ".venv\Scripts\python.exe" set "layer_env=%CD%\.venv"
 if exist "%layer_env%\Scripts\python.exe" goto install
 py -3.11 -m venv "%layer_env%" || goto fail
 :install
