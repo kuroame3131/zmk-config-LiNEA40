@@ -114,6 +114,7 @@
         };
 
         scroll_change {
+            timeout-ms = <90>;
             bindings = <&mo 6>;
             key-positions = <17 18>;
             layers = <0>;
