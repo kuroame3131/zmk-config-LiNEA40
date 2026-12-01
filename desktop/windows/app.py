@@ -308,6 +308,8 @@ def short(code):
 
 
 def caption(key, layers):
+    if key.startswith("mo ") and key[3:].isdigit() and int(key[3:]) < len(layers):
+        return layer_name(layers[int(key[3:])][0])
     if key in BINDINGS:
         return BINDINGS[key]
     op, *args = key.split()
@@ -389,8 +391,10 @@ class Overlay:
             except queue.Empty:
                 break
             if kind == "layout":
+                ball_modes = value.get("trackball")
                 if value.get("layers") == self.snapshot["layers"] and value.get("positions") == self.snapshot["positions"]:
                     value = {**self.snapshot, **value}
+                value["trackball"] = ball_modes
                 self.pressed = 0
                 self.flash_until.clear()
                 self.model = value
@@ -463,6 +467,15 @@ class Overlay:
 
         if self.show_combos.get():
             self.draw_combos(active[0], pos, sx, sy)
+        # One unpopulated 1U slot between Enter and Kana on the right thumb row.
+        cx, cy = 950*sx, 350*sy
+        radius = min(46*sx, 46*sy)
+        modes = self.model.get("trackball") or []
+        label = modes[active[0]] if active[0] < len(modes) else "ボール\n情報なし"
+        c.create_oval(cx-radius, cy-radius, cx+radius, cy+radius,
+                      fill="#1c3939", outline="#70bdae", width=2)
+        c.create_text(cx, cy, text=label, justify="center", fill="#dbf6ef",
+                      font=("Yu Gothic UI", max(7, min(11, int(radius/2.7))), "bold"))
         self.paint_keys()
 
     def toggle_keys(self):
