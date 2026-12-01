@@ -148,19 +148,22 @@ async def follow(attempt=0):
         from winrt.windows.devices.bluetooth import BluetoothLEDevice, BluetoothCacheMode
         from winrt.windows.devices.enumeration import DeviceInformation
         from winrt.windows.devices.bluetooth.genericattributeprofile import (
-            GattClientCharacteristicConfigurationDescriptorValue as CCC, GattCommunicationStatus)
+            GattClientCharacteristicConfigurationDescriptorValue as CCC, GattCommunicationStatus,
+            GattOpenStatus, GattSharingMode)
     except ImportError:
         events.put(("missing", "手動プレビュー · 実機接続は Setup.cmd を実行"))
         return
     uncached = BluetoothCacheMode.UNCACHED
 
-    def require(result):
+    def require(result, operation):
         if result.status != GattCommunicationStatus.SUCCESS:
-            raise OSError(str(result.status))
+            raise OSError(f"{operation}: {result.status.name}")
         return result
 
     async def read(characteristic):
-        result = require(await characteristic.read_value_with_cache_mode_async(uncached))
+        label = {LAYOUT: "配列", STATE: "レイヤー", KEYS: "押下状態"}[characteristic.uuid]
+        result = require(await characteristic.read_value_with_cache_mode_async(uncached),
+                         f"{label}の読み取り (0x{characteristic.attribute_handle:04X})")
         return bytes(result.value)
 
     while True:
@@ -178,12 +181,19 @@ async def follow(attempt=0):
             if not device:
                 raise OSError("LiNEA40 に接続できません")
             events.put(("stage", "通知サービスを検索中"))
-            services = require(await device.get_gatt_services_for_uuid_with_cache_mode_async(SERVICE, uncached)).services
+            services = require(await device.get_gatt_services_for_uuid_with_cache_mode_async(SERVICE, uncached),
+                               "通知サービス検索").services
             if not services:
                 raise OSError("通知サービス待機中 · 右手のファームを確認")
             service = services[0]
+            opened = await service.open_async(GattSharingMode.SHARED_READ_AND_WRITE)
+            if opened not in (GattOpenStatus.SUCCESS, GattOpenStatus.ALREADY_OPENED):
+                raise OSError(f"通知サービスの共有オープン: {opened.name}")
             events.put(("stage", "配列を受信中"))
-            chars = require(await service.get_characteristics_with_cache_mode_async(uncached)).characteristics
+            result = await service.get_characteristics_with_cache_mode_async(uncached)
+            if result.status == GattCommunicationStatus.ACCESS_DENIED:
+                result = await service.get_characteristics_with_cache_mode_async(BluetoothCacheMode.CACHED)
+            chars = require(result, "特性一覧の取得").characteristics
             blocks = {}
             total = 0
             for item in chars:
@@ -206,10 +216,11 @@ async def follow(attempt=0):
                     seq[0] += 1
                     events.put(("mask", int.from_bytes(bytes(args.characteristic_value), "little")))
 
+            events.put(("stage", "レイヤー通知を登録中"))
             token = char.add_value_changed(notify)
             status = await char.write_client_characteristic_configuration_descriptor_async(CCC.NOTIFY)
             if status != GattCommunicationStatus.SUCCESS:
-                raise OSError(str(status))
+                raise OSError(f"レイヤー通知の登録: {status.name}")
             keys_version = [0]
 
             def notify_keys(sender, args, active=gate, seq=keys_version):
