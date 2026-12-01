@@ -14,6 +14,7 @@
 #define ACTION 4
 #define SETTING 5
 #define SCROLL 6
+#define PRECISION 7
 
 //mouse cursol
 
@@ -81,8 +82,8 @@
     combos {
         compatible = "zmk,combos";
 
-        InsertKey {
-            bindings = <&kp INS>;
+        PrecisionHold {
+            bindings = <&mo 7>;
             key-positions = <7 8>;
             layers = <0>;
         };
@@ -190,7 +191,7 @@
 &kp LS(N1)    &kp LS(N2)  &kp LS(N3)    &kp LS(N4)   &kp LS(N5)                           &kp LS(N6)    &kp LS(N7)    &kp LS(N8)    &kp LS(N9)    &kp LBKT
 &kp SLASH     &kp INT1    &kp SEMI      &kp SQT      &kp LS(EQUAL)                        &kp LS(INT3)  &kp LS(LBKT)  &kp RBKT      &kp BSLH      &kp LS(MINUS)
 &kp QUESTION  &kp MINUS   &kp LS(SEMI)  &kp LS(SQT)  &kp LS(MINUS)                        &kp EQUAL     &kp INT3      &kp LS(RBKT)  &kp LS(BSLH)  &kp LS(INT1)
-&trans        &trans      &trans        &none        &trans         &trans    &kp DELETE  &trans                      &trans        &trans        &trans
+&trans        &trans      &trans        &none        &trans         &trans    &kp DELETE  &trans                      &trans        &kp INS        &trans
             >;
 
             sensor-bindings = <&re_kp C_VOLUME_DOWN C_VOLUME_UP>;
@@ -238,6 +239,15 @@
             >;
 
             sensor-bindings = <&inc_dec_kp DOWN_ARROW UP_ARROW>;
+        };
+
+        PRECISION {
+            bindings = <
+&trans  &trans  &trans  &trans  &trans                    &trans  &trans  &trans  &trans  &trans
+&trans  &trans  &trans  &trans  &trans                    &trans  &trans  &trans  &trans  &trans
+&trans  &trans  &trans  &trans  &trans                    &trans  &trans  &trans  &trans  &trans
+&trans  &trans  &trans  &none   &trans  &trans    &trans  &trans          &trans  &trans  &trans
+            >;
         };
     };
 };
