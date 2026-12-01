@@ -17,6 +17,7 @@ def parse(keymap, geometry):
         raise ValueError("Missing keymap node")
     tail = src[body.end():]
     layers = []
+    encoders = []
     while tail.strip() and not tail.lstrip().startswith("};"):
         layer = re.match(r'\s*(?:\w+\s*:\s*)?([\w-]+)\s*\{([^{}]*)\}\s*;', tail, re.S)
         if not layer:
@@ -31,6 +32,8 @@ def parse(keymap, geometry):
         keys = [" ".join(k.split()) for k in raw.split("&")[1:]]
         name = re.search(r'display-name\s*=\s*"([^"]+)"', contents)
         layers.append([name[1] if name else layer[1], keys])
+        sensor = re.search(r"\bsensor-bindings\s*=\s*<&([^>]+)>", contents)
+        encoders.append(sensor[1].split() if sensor else [])
         tail = tail[layer.end():]
     coords = [list(map(int, x.split())) for x in re.findall(
         r"<&key_physical_attrs\s+([\d\s-]+)>", clean(geometry))]
@@ -38,7 +41,20 @@ def parse(keymap, geometry):
         raise ValueError("Expected unrotated LiNEA40 physical positions")
     if not layers or len(layers) > 32 or any(len(keys) != len(coords) for _, keys in layers):
         raise ValueError("Layer sizes and physical positions disagree")
-    return {"layers": layers, "positions": [c[:4] for c in coords]}
+    aliases = dict(re.findall(r"^\s*#define\s+(\w+)\s+(\d+)\s*$", src, re.M))
+    combos = []
+    for block in re.findall(r"\{([^{}]*\bkey-positions\s*=[^{}]*)\}", src):
+        def cells(prop):
+            match = re.search(r"\b" + prop + r"\s*=\s*<([^>]*)>", block)
+            return match[1].split() if match else []
+        positions = [int(v) for v in cells("key-positions")]
+        limit = [int(aliases.get(v, v)) for v in cells("layers")]
+        if any(i < 0 or i >= len(coords) for i in positions):
+            raise ValueError("Invalid combo positions: " + str(positions))
+        combos.append({"positions": positions, "layers": limit,
+                       "key": " ".join(cells("bindings")).lstrip("&")})
+    return {"layers": layers, "positions": [c[:4] for c in coords],
+            "combos": combos, "encoders": encoders}
 
 
 def generate(data):
