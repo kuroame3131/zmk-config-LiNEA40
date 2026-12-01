@@ -1,0 +1,393 @@
+import asyncio
+import json
+import queue
+import threading
+import time
+import tkinter as tk
+import zlib
+from pathlib import Path
+from tkinter import ttk
+from uuid import UUID
+
+HERE = Path(__file__).resolve().parent
+SERVICE, STATE, LAYOUT, KEYS = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(4)]
+events = queue.Queue()
+want_keys = threading.Event()
+want_keys.set()
+
+
+async def follow():
+    try:
+        from winrt.windows.devices.bluetooth import BluetoothLEDevice, BluetoothCacheMode
+        from winrt.windows.devices.enumeration import DeviceInformation
+        from winrt.windows.devices.bluetooth.genericattributeprofile import (
+            GattClientCharacteristicConfigurationDescriptorValue as CCC, GattCommunicationStatus)
+    except ImportError:
+        events.put(("offline", "手動プレビュー · 実機接続は Setup.cmd を実行"))
+        return
+    uncached = BluetoothCacheMode.UNCACHED
+
+    def require(result):
+        if result.status != GattCommunicationStatus.SUCCESS:
+            raise OSError(str(result.status))
+        return result
+
+    async def read(characteristic):
+        result = require(await characteristic.read_value_with_cache_mode_async(uncached))
+        return bytes(result.value)
+
+    while True:
+        device = service = char = token = keys = keys_token = None
+        gate = [True]
+        try:
+            selector = BluetoothLEDevice.get_device_selector_from_pairing_state(True)
+            paired = await DeviceInformation.find_all_async_aqs_filter(selector)
+            info = next((item for item in paired if "linea40" in item.name.lower()), None)
+            if info is None:
+                raise OSError("WindowsのBluetooth設定でLiNEA40をペアリングしてください")
+            device = await BluetoothLEDevice.from_id_async(info.id)
+            if not device:
+                raise OSError("LiNEA40 に接続できません")
+            services = require(await device.get_gatt_services_for_uuid_with_cache_mode_async(SERVICE, uncached)).services
+            if not services:
+                raise OSError("通知サービス待機中 · 右手のファームを確認")
+            service = services[0]
+            chars = require(await service.get_characteristics_with_cache_mode_async(uncached)).characteristics
+            blocks = {}
+            total = 0
+            for item in chars:
+                if item.uuid == LAYOUT:
+                    buf = await read(item)
+                    index, total = buf[:2]
+                    blocks[index] = buf[2:]
+                elif item.uuid == KEYS:
+                    keys = item
+                elif item.uuid == STATE:
+                    char = item
+            if not char or not total or sorted(blocks) != list(range(total)):
+                raise ValueError("配列データが不完全です")
+            model = json.loads(zlib.decompress(b"".join(blocks[i] for i in range(total))))
+            events.put(("layout", model))
+            version = [0]
+
+            def notify(sender, args, active=gate, seq=version):
+                if active[0]:
+                    seq[0] += 1
+                    events.put(("mask", int.from_bytes(bytes(args.characteristic_value), "little")))
+
+            token = char.add_value_changed(notify)
+            status = await char.write_client_characteristic_configuration_descriptor_async(CCC.NOTIFY)
+            if status != GattCommunicationStatus.SUCCESS:
+                raise OSError(str(status))
+            keys_version = [0]
+
+            def notify_keys(sender, args, active=gate, seq=keys_version):
+                if active[0]:
+                    value = bytes(args.characteristic_value)
+                    if len(value) == 8:
+                        seq[0] += 1
+                        events.put(("keys", int.from_bytes(value, "little")))
+
+            events.put(("key_status", "対応" if keys is not None else "右手FW更新"))
+            next_read = 0
+            next_subscribe = 0
+            while True:
+                now = time.monotonic()
+                if keys is not None and want_keys.is_set() and keys_token is None and now >= next_subscribe:
+                    try:
+                        keys_token = keys.add_value_changed(notify_keys)
+                        ok = await keys.write_client_characteristic_configuration_descriptor_async(CCC.NOTIFY)
+                        if ok != GattCommunicationStatus.SUCCESS:
+                            raise OSError(str(ok))
+                        events.put(("key_status", "対応"))
+                        next_read = 0
+                    except Exception:
+                        if keys_token is not None:
+                            keys.remove_value_changed(keys_token)
+                        keys_token = None
+                        next_subscribe = now + 3
+                        events.put(("key_status", "通知未接続"))
+                elif keys_token is not None and not want_keys.is_set():
+                    await keys.write_client_characteristic_configuration_descriptor_async(CCC.NONE)
+                    keys.remove_value_changed(keys_token)
+                    keys_token = None
+                    events.put(("keys", 0))
+                if now < next_read:
+                    await asyncio.sleep(0.12)
+                    continue
+                next_read = now + 3
+                before = version[0]
+                value = await read(char)
+                if len(value) != 4:
+                    raise ValueError("レイヤー状態を取得できません")
+                if version[0] == before:
+                    events.put(("mask", int.from_bytes(value, "little")))
+                if keys_token is not None:
+                    before_keys = keys_version[0]
+                    sample = await read(keys)
+                    if keys_version[0] == before_keys and len(sample) == 8:
+                        events.put(("keys", int.from_bytes(sample, "little")))
+        except Exception as exc:
+            events.put(("offline", "未接続 · " + str(exc)))
+        finally:
+            gate[0] = False
+            if keys_token is not None:
+                keys.remove_value_changed(keys_token)
+            if token is not None:
+                char.remove_value_changed(token)
+            if service:
+                service.close()
+            if device:
+                device.close()
+        await asyncio.sleep(4)
+
+
+LABELS = json.loads((HERE / "jis_labels.json").read_text("utf-8"))
+BINDINGS = LABELS["raw_binding_map"]
+KEYCODES = LABELS["zmk_keycode_map"]
+MODS = {"LS": "Sft", "LC": "Ctl", "LG": "Gui", "LA": "Alt"}
+
+
+def layer_name(name):
+    return "Base" if name == "default_layer" else name.title() if name.isupper() else name
+
+
+def short(code):
+    if "kp " + code in BINDINGS:
+        return BINDINGS["kp " + code]
+    if code in KEYCODES:
+        return KEYCODES[code]
+    for prefix, label in MODS.items():
+        if code.startswith(prefix + "(") and code.endswith(")"):
+            return label + "+" + short(code[len(prefix)+1:-1])
+    if code.startswith("N") and code[1:].isdigit():
+        return code[1:]
+    return code
+
+
+def caption(key, layers):
+    if key in BINDINGS:
+        return BINDINGS[key]
+    op, *args = key.split()
+    if op in ("none", "trans"):
+        return "—" if op == "none" else "▽"
+    if op in ("mt", "lt") and len(args) == 2:
+        hold, tap = args
+        if op == "lt" and hold.isdigit() and int(hold) < len(layers):
+            hold = layer_name(layers[int(hold)][0])
+        return short(tap) + "\n" + short(hold)
+    if op == "bt":
+        return "BT\n" + args[1] if args[0] == "BT_SEL" else " ".join(args).replace("_", " ")
+    return " ".join(short(v) for v in (args if op in ("kp","mkp") else [op] + args))
+
+
+def rotary(model, active):
+    entries = model.get("encoders")
+    if entries is None:
+        return None
+    for i in active:
+        if entries[i]:
+            args = entries[i][1:]
+            if len(args) == 2:
+                labels = {"SCRL_DOWN": "スクロール↓", "SCRL_UP": "スクロール↑"}
+                return [labels.get(a, short(a)) for a in args]
+            return [" ".join(entries[i]), "設定を確認"]
+    return ["割当なし", "割当なし"]
+
+
+class Overlay:
+    def __init__(self, root):
+        self.root = root
+        self.model = json.loads((HERE/"preview.json").read_text("utf-8"))
+        self.snapshot = self.model
+        self.key_shapes = {}
+        self.pressed = 0
+        self.flash_until = {}
+        self.paint_mask = 0
+        self.mask = 1
+        self.live = False
+        root.title("LiNEA40  ·  Layer Monitor")
+        root.attributes("-topmost", True)
+        root.configure(bg="#182326")
+        root.geometry("1040x365+40+50")
+        root.minsize(720, 300)
+        bar = tk.Frame(root, bg="#182326")
+        bar.pack(fill="x", padx=12, pady=(8, 2))
+        tk.Label(bar, text="LiNEA40", fg="#c9efe5", bg="#182326",
+                 font=("Segoe UI", 13, "bold")).pack(side="left")
+        self.choice = ttk.Combobox(bar, state="readonly", width=17)
+        self.choice.pack(side="left", padx=12)
+        self.choice.bind("<<ComboboxSelected>>", lambda _: self.draw())
+        self.status = tk.Label(bar, text="接続を確認中", fg="#bcd0cb", bg="#182326", anchor="w")
+        self.status.pack(side="left", fill="x", expand=True)
+        self.show_keys = tk.BooleanVar(value=True)
+        self.key_toggle = ttk.Checkbutton(bar, text="押下表示", variable=self.show_keys,
+                                          command=self.toggle_keys)
+        self.key_toggle.pack(side="right", padx=4)
+        self.show_combos = tk.BooleanVar(value=True)
+        ttk.Checkbutton(bar, text="コンボ", variable=self.show_combos, command=self.draw).pack(side="right")
+        self.detail = tk.Label(root, bg="#182326", fg="#aee1d3", font=("Yu Gothic UI", 10))
+        self.detail.pack(side="bottom", pady=(0, 4))
+        self.canvas = tk.Canvas(root, bg="#182326", highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True, padx=9, pady=7)
+        self.canvas.bind("<Configure>", lambda _: self.draw())
+        self.choices()
+        self.poll()
+
+    def choices(self):
+        self.choice["values"] = ["自動追従"] + [layer_name(x[0]) for x in self.model["layers"]]
+        self.choice.current(0)
+
+    def poll(self):
+        changed = False
+        while True:
+            try:
+                kind, value = events.get_nowait()
+            except queue.Empty:
+                break
+            if kind == "layout":
+                if value.get("layers") == self.snapshot["layers"] and value.get("positions") == self.snapshot["positions"]:
+                    value = {**self.snapshot, **value}
+                self.pressed = 0
+                self.flash_until.clear()
+                self.model = value
+                self.choices()
+            elif kind == "keys":
+                if self.show_keys.get():
+                    rising = value & ~self.pressed
+                    while rising:
+                        bit = rising & -rising
+                        self.flash_until[bit] = time.monotonic() + 0.09
+                        rising ^= bit
+                self.pressed = value if self.show_keys.get() else 0
+                continue
+            elif kind == "key_status":
+                self.key_toggle.configure(text="押下表示" if value == "対応" else "押下表示（" + value + "）")
+                continue
+            elif kind == "mask":
+                changed |= not self.live or self.mask != value
+                self.mask, self.live = value, True
+                continue
+            else:
+                self.pressed = 0
+                self.flash_until.clear()
+                self.mask, self.live = 1, False
+                self.status.config(text=value)
+            changed = True
+        if changed:
+            self.draw()
+        self.paint_keys()
+        self.root.after(20, self.poll)
+
+    def draw(self):
+        layers = self.model["layers"]
+        preview = self.choice.current() - 1
+        mask = self.mask if preview < 0 else 1 | (1 << preview)
+        active = [i for i in reversed(range(len(layers))) if mask & (1 << i)] or [0]
+        if preview >= 0 or self.live:
+            prefix = "プレビュー" if preview >= 0 else "実機"
+            self.status.config(text=prefix + "   /   " + layer_name(layers[active[0]][0]))
+        elif self.choice.current() == 0 and self.status.cget("text").startswith("プレビュー"):
+            self.status.config(text="未接続 · 同梱配列または直近の実機配列")
+        c = self.canvas
+        c.delete("all")
+        pos = self.model["positions"]
+        sx = c.winfo_width()/max(x+w for w,h,x,y in pos)
+        sy = c.winfo_height()/max(y+h for w,h,x,y in pos)
+        turns = rotary(self.model, active)
+        self.detail.config(text=("ロータリー     ↻ " + turns[0] + "       ↺ " + turns[1]) if turns else "ロータリー情報なし")
+        self.key_shapes.clear()
+        self.paint_mask = 0
+        for idx, (w,h,x,y) in enumerate(pos):
+            source = next((i for i in active if layers[i][1][idx] != "trans"), active[-1])
+            key = layers[source][1][idx]
+            native = source == active[0] and key != "none"
+            x1,y1,x2,y2 = x*sx+2,y*sy+2,(x+w)*sx-2,(y+h)*sy-2
+            shape = c.create_rectangle(x1,y1,x2,y2, fill="#274746" if native else "#253033",
+                               outline="#477370" if native else "#344144")
+            self.key_shapes[idx] = (shape, "#274746" if native else "#253033")
+            label = caption(key, layers)
+            if idx == 33:
+                if turns:
+                    label = "↻ " + turns[0] + "\n↺ " + turns[1]
+                else:
+                    label = "◉ ダイヤル"
+                if key not in ("none", "trans"):
+                    label += "\n押す " + caption(key, layers).replace("\n", " / ")
+            size = max(7, min(12, int((x2-x1)*1.32/max(4,max(map(len,label.splitlines()))))))
+            c.create_text((x1+x2)/2,(y1+y2)/2,text=label,justify="center",
+                          fill="#e7f6ef" if native else "#9aaca7", font=("Segoe UI",size))
+
+        if self.show_combos.get():
+            self.draw_combos(active[0], pos, sx, sy)
+        self.paint_keys()
+
+    def toggle_keys(self):
+        if self.show_keys.get():
+            want_keys.set()
+        else:
+            want_keys.clear()
+            self.pressed = 0
+        self.flash_until.clear()
+        self.paint_keys()
+
+    def paint_keys(self):
+        now = time.monotonic()
+        mask = self.pressed if self.show_keys.get() else 0
+        for bit, until in list(self.flash_until.items()):
+            if until <= now:
+                del self.flash_until[bit]
+            elif self.show_keys.get():
+                mask |= bit
+        changed = mask ^ self.paint_mask
+        while changed:
+            bit = changed & -changed
+            entry = self.key_shapes.get(bit.bit_length()-1)
+            if entry:
+                shape, normal = entry
+                self.canvas.itemconfigure(shape, fill="#aa6333" if mask & bit else normal)
+            changed ^= bit
+        self.paint_mask = mask
+
+    def draw_combos(self, layer, pos, sx, sy):
+        canvas = self.canvas
+        for n, combo in enumerate(self.model.get("combos", [])):
+            if combo["layers"] and layer not in combo["layers"]:
+                continue
+            positions = combo["positions"]
+            boxes = [pos[i] for i in positions]
+            xs = [(x+w/2)*sx for w,h,x,y in boxes]
+            ys = [(y+h*0.74)*sy for w,h,x,y in boxes]
+            # Non-adjacent chords use a second lane to clear neighbouring badges.
+            if max(xs)-min(xs) > 1.5*min(box[0] for box in boxes)*sx:
+                ys = [(y+h*0.20)*sy for w,h,x,y in boxes]
+            tag = "combo_" + str(n)
+            color = "#e4bc76"
+            if len(xs) > 1:
+                canvas.create_line(*[v for pair in zip(xs,ys) for v in pair],
+                                   fill=color, width=1, tags=(tag,))
+            for x,y in zip(xs,ys):
+                canvas.create_oval(x-2,y-2,x+2,y+2, fill=color, outline="", tags=(tag,))
+            x,y = sum(xs)/len(xs),sum(ys)/len(ys)
+            label = caption(combo["key"], self.model["layers"]).replace("\n"," ")
+            item = canvas.create_text(x,y,text=label,fill=color,font=("Yu Gothic UI",8),
+                                      tags=(tag,"combo_text"))
+            l,t,r,b = canvas.bbox(item)
+            bg = canvas.create_rectangle(l-2,t,r+2,b,fill="#342e24",outline="#826b48",tags=(tag,))
+            canvas.tag_lower(bg,item)
+            canvas.tag_bind(tag,"<Enter>",lambda _, ps=positions:self.highlight(ps,True))
+            canvas.tag_bind(tag,"<Leave>",lambda _, ps=positions:self.highlight(ps,False))
+
+    def highlight(self, positions, on):
+        for pos in positions:
+            item = self.key_shapes.get(pos)
+            if item:
+                self.canvas.itemconfigure(item[0], outline="#f6ce79" if on else "#477370",
+                                          width=3 if on else 1)
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    Overlay(root)
+    threading.Thread(target=lambda: asyncio.run(follow()), daemon=True).start()
+    root.mainloop()
