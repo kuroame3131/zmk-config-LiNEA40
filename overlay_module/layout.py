@@ -70,8 +70,35 @@ def generate(data):
     return "\n".join(parts) + "\n#define LAYOUT_ATTRS " + ", ".join(attrs) + "\n"
 
 
+def trackball_modes(data, keymap, overlay, config):
+    def cpi(name):
+        return int(re.search(r"^CONFIG_PMW3610_" + name + r"=(\d+)$", config, re.M)[1])
+
+    src = clean(keymap)
+    aliases = dict(re.findall(r"^#define\s+(\w+)\s+(\d+)\s*$", src, re.M))
+    modes = [f"移動\n{cpi('CPI')} CPI"] * len(data["layers"])
+    def assign(block, prop, label):
+        match = re.search(r"\b" + prop + r"\s*=\s*<([^>]*)>", block)
+        if match:
+            for token in match[1].split():
+                modes[int(aliases.get(token, token))] = label
+
+    sensor = clean(overlay)
+    assign(sensor, "snipe-layers", f"精密\n{cpi('SNIPE_CPI')} CPI")
+    assign(sensor, "scroll-layers", "スクロール\n↕ ↔")
+    for listener in re.findall(r"&trackball_listener\s*\{(.*?)\n\};", src, re.S):
+        for block in re.findall(r"\{([^{}]+)\}", listener):
+            if "&zip_xy_to_scroll_mapper" in block:
+                assign(block, "layers", "スクロール\n↕ ↔")
+    return modes
+
+
 if __name__ == "__main__":
-    src, geom, out = map(Path, sys.argv[1:])
-    data = parse(src.read_text("utf-8"), geom.read_text("utf-8"))
+    src, geom, out = map(Path, sys.argv[1:4])
+    keymap = src.read_text("utf-8")
+    data = parse(keymap, geom.read_text("utf-8"))
+    if len(sys.argv) > 4:
+        overlay, config = map(Path, sys.argv[4:])
+        data["trackball"] = trackball_modes(data, keymap, overlay.read_text("utf-8"), config.read_text("utf-8"))
     out.write_text(json.dumps(data, ensure_ascii=False) if out.suffix == ".json" else generate(data),
                    encoding="utf-8")
