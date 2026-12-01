@@ -1,0 +1,311 @@
+"""Focused typing practice using the layout advertised by LiNEA40."""
+import hashlib
+import json
+import sqlite3
+import time
+import tkinter as tk
+from datetime import date
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
+
+
+def tap(binding):
+    parts = binding.split()
+    if parts and parts[0] in ("kp", "mt", "lt"):
+        return parts[-1]
+    return ""
+
+
+def courses(model, short, name):
+    layers, positions = model["layers"], model["positions"]
+    base = layers[0][1]
+    holds = {}
+    for i, key in enumerate(base):
+        parts = key.split()
+        if parts[0] == "lt" and parts[1].isdigit():
+            holds.setdefault(int(parts[1]), (i, tap(key)))
+    def position(i):
+        w,h,x,y = positions[i]
+        row = sorted((a[2],j) for j,a in enumerate(positions) if a[3] == y)
+        # Split at the wide gap between the two upper halves; thumb row spans it.
+        mid = (min(a[2] for a in positions)+max(a[2] for a in positions))/2
+        side = [(xx,j) for xx,j in row if (xx < mid) == (x < mid)]
+        rows = sorted({a[3] for a in positions})
+        return f"{'左' if x < mid else '右'}{rows.index(y)+1}段目・左から{side.index((x,i))+1}番"
+    routes = {}
+    shift = next((position(i) for i,key in enumerate(base)
+                  if key.startswith(("mt LEFT_SHIFT ", "mt RIGHT_SHIFT ")) or key in ("kp LEFT_SHIFT","kp RIGHT_SHIFT")), None)
+    letters, symbols = [], []
+    for layer,(title, keys) in enumerate(layers):
+        prefix = ""
+        if layer:
+            if layer not in holds:
+                continue
+            idx, holdkey = holds[layer]
+            prefix = f"{short(holdkey)} 長押し（{position(idx)}）→ {name(title)} → "
+        for i,key in enumerate(keys):
+            code = tap(key)
+            if not code:
+                continue
+            label = {"SPACE":" ", "ENTER":"\n", "TAB":"\t"}.get(code, short(code))
+            if len(code)==1 and code.isascii() and code.isalpha():
+                label = code.lower()
+                if not layer:
+                    letters.append((positions[i][3], label))
+            route = prefix + position(i)
+            routes.setdefault(label, route)
+            if shift and label.isascii() and label.islower() and len(label)==1:
+                routes.setdefault(label.upper(), "Shiftを保持 ＋ " + route)
+            if layer and len(label)==1 and label.isascii() and not label.isalnum() and not label.isspace():
+                if label not in symbols:
+                    symbols.append(label)
+    for combo in model.get("combos", []):
+        if combo["layers"] and 0 not in combo["layers"]:
+            continue
+        code = tap(combo["key"])
+        if code:
+            routes.setdefault(short(code), "同時押し " + " ＋ ".join(position(i) for i in combo["positions"]))
+    rows = sorted({y for y,_ in letters})
+    ordered = ([rows[1],rows[0],*rows[2:]] if len(rows)>1 else rows)
+    basic = []
+    for y in ordered:
+        line = "".join(c for row,c in letters if row==y)
+        basic.append(("同じ段の文字", line+" "+line[::-1]))
+    signs = [("記号の位置", " ".join(symbols[i:i+6])) for i in range(0,len(symbols),6)]
+    practice = {
+        "1　配列の基礎": basic,
+        "2　レイヤーと記号": signs,
+        "3　Obsidian 講義ノート": [
+            ("見出しと要点", "## 要点\n- 関数の戻り値を確認する"),
+            ("チェックリストと内部リンク", "- [ ] [[復習]] に演習結果を追記する"),
+            ("講義の記録", "## 疑問\n- 配列とポインタの違いは何か\n## 次回\n- サンプルで確認する")],
+        "4　Cコード入力": [
+            ("配列と文末記号", "int count = 0;\ncount = items[i];"),
+            ("条件分岐", "if (size > 0) {\n    return size;\n}"),
+            ("ポインタとループ", "for (int i = 0; i < len; i++) {\n    *dst++ = *src++;\n}")],
+        "5　Visual Studio 操作": [
+            ("コードを検索・参照・ビルド", [("検索","Ctrl+F"),("定義へ移動","F12"),("ソリューションのビルド","Ctrl+Shift+B")])],
+        "6　VS Code 操作": [
+            ("ファイルとコマンドを開く", [("ファイルに移動","Ctrl+P"),("コマンドパレット","Ctrl+Shift+P"),("定義へ移動","F12")])],
+    }
+    for i,key in enumerate(base):
+        parts = key.split()
+        if parts[0] == "mt" and short(parts[1]) in ("Ctrl","Shift"):
+            routes.setdefault(short(parts[1]),position(i)+"を長押し")
+    if shift:
+        for plain, shifted in ((",", "<"),(".", ">")):
+            if plain in routes:
+                routes.setdefault(shifted, "Shiftを保持 ＋ "+routes[plain])
+    return {k:v for k,v in practice.items() if v}, routes
+
+
+class Trainer:
+    def __init__(self, root, model, short, name, directory):
+        directory.mkdir(parents=True, exist_ok=True)
+        self.db = sqlite3.connect(directory/"trainer.sqlite3")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS attempts (
+            layout TEXT, course TEXT, lesson INTEGER, day TEXT, elapsed REAL, units INTEGER)""")
+        self.short, self.name = short, name
+        self.started = None
+        self.win = tk.Toplevel(root)
+        self.win.transient(root)
+        self.win.title("LiNEA40 · タイピング練習")
+        self.win.geometry("780x570")
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        frame = ttk.Frame(self.win, padding=12)
+        frame.pack(fill="both", expand=True)
+        top = ttk.Frame(frame)
+        top.pack(fill="x")
+        self.note_course = None
+        self.course = ttk.Combobox(top, state="readonly", width=42)
+        self.course.pack(side="left")
+        ttk.Button(top,text="講義ノートを開く…",command=self.open_note).pack(side="left",padx=6)
+        self.course.bind("<<ComboboxSelected>>", lambda _: self.select())
+        self.heading = ttk.Label(frame, padding=(0,6))
+        self.heading.pack(anchor="w")
+        self.prompt = tk.Text(frame, height=5, wrap="word", font=("Yu Gothic UI",12),
+                              bg="#203336", fg="#edfaf6", padx=8,pady=6, state="disabled")
+        self.prompt.pack(fill="both",expand=True)
+        self.tip = ttk.Label(frame, wraplength=730, padding=(0,6))
+        self.tip.pack(anchor="w")
+        self.entry = tk.Text(frame,height=4,wrap="word",font=("Yu Gothic UI",12),undo=True)
+        self.entry.pack(fill="both",expand=True)
+        self.entry.bind("<<Modified>>", self.edited)
+        self.entry.bind("<KeyPress>", self.keypress)
+        self.entry.bind("<<Paste>>", lambda _: "break")
+        self.entry.bind("<<PasteSelection>>", lambda _: "break")
+        bar = ttk.Frame(frame,padding=(0,6))
+        bar.pack(fill="x")
+        self.start_button = ttk.Button(bar,text="開始",command=self.start)
+        self.start_button.pack(side="left")
+        ttk.Button(bar,text="次の課題",command=self.next).pack(side="left",padx=6)
+        self.result = ttk.Label(frame)
+        self.result.pack(anchor="w")
+        self.history = ttk.Label(frame)
+        self.history.pack(anchor="w")
+        self.layout_id = None
+        self.set_layout(model)
+
+    def open_note(self):
+        selected = filedialog.askopenfilename(parent=self.win,title="練習に使う講義ノート",
+                                               filetypes=[("Markdown","*.md")])
+        if not selected:
+            return
+        try:
+            text = Path(selected).read_text("utf-8-sig")
+        except (OSError,UnicodeError) as exc:
+            messagebox.showerror("講義ノート",str(exc),parent=self.win)
+            return
+        lines = text.splitlines()
+        if lines and lines[0].strip()=="---":
+            end = next((i for i,s in enumerate(lines[1:],1) if s.strip() in ("---","...")),None)
+            if end is not None:
+                lines = lines[end+1:]
+        exercises = []
+        for i,line in enumerate(lines,1):
+            line = line.expandtabs(4).rstrip()
+            if line.strip():
+                exercises.extend((f"ノート本文 {i} 行目",line[n:n+80]) for n in range(0,len(line),80))
+        if not exercises:
+            messagebox.showinfo("講義ノート","練習できる本文がありません。",parent=self.win)
+            return
+        if self.note_course:
+            self.catalog.pop(self.note_course[0],None)
+        key = "講義ノート · "+Path(selected).stem
+        self.note_id = "note-"+hashlib.sha256(text.encode()).hexdigest()
+        self.note_course = (key,exercises)
+        self.catalog[key] = exercises
+        self.course["values"] = list(self.catalog)
+        self.course.set(key)
+        self.select()
+
+    def course_id(self):
+        if self.note_course and self.course.get()==self.note_course[0]:
+            return self.note_id
+        return self.course.get()
+
+    def close(self):
+        self.db.close()
+        self.win.destroy()
+
+    def set_layout(self, model):
+        encoded = json.dumps([model["layers"],model["positions"],model.get("combos",[])],
+                             sort_keys=True,ensure_ascii=False).encode()
+        key = hashlib.sha256(encoded).hexdigest()
+        if key == self.layout_id:
+            return
+        self.layout_id = key
+        self.catalog,self.routes = courses(model,self.short,self.name)
+        if self.note_course:
+            self.catalog[self.note_course[0]] = self.note_course[1]
+        current = self.course.get()
+        self.course["values"] = list(self.catalog)
+        self.course.set(current if current in self.catalog else next(iter(self.catalog)))
+        self.select()
+
+    def select(self):
+        last = self.db.execute("SELECT lesson FROM attempts WHERE layout=? AND course=? ORDER BY rowid DESC LIMIT 1",
+                               (self.layout_id,self.course_id())).fetchone()
+        self.index = (last[0]+1 if last else 0) % len(self.catalog[self.course.get()])
+        self.prepare()
+
+    def next(self):
+        self.index = (self.index+1) % len(self.catalog[self.course.get()])
+        self.prepare()
+
+    def prepare(self):
+        self.started = None
+        self.step = 0
+        items = self.catalog[self.course.get()]
+        title,self.target = items[self.index]
+        self.heading.config(text=f"{self.index+1} / {len(items)}　{title}")
+        self.entry.config(state="normal")
+        self.entry.delete("1.0","end")
+        self.entry.edit_modified(False)
+        self.entry.config(state="disabled")
+        self.start_button.config(text="開始")
+        self.result.config(text="")
+        self.show_prompt()
+        self.hint("")
+        self.show_history()
+
+    def show_prompt(self):
+        self.prompt.config(state="normal")
+        self.prompt.delete("1.0","end")
+        content = self.target if isinstance(self.target,str) else "\n".join(
+            f"{'▶' if i==self.step else '　'} {action}　{chord}" for i,(action,chord) in enumerate(self.target))
+        self.prompt.insert("1.0",content)
+        self.prompt.config(state="disabled")
+
+    def show_history(self):
+        rows = self.db.execute("""SELECT day,count(*),sum(units),sum(elapsed) FROM attempts
+            WHERE layout=? AND course=? GROUP BY day ORDER BY day DESC LIMIT 3""",
+            (self.layout_id,self.course_id())).fetchall()
+        unit = "字/分" if isinstance(self.target,str) else "操作/分"
+        self.history.config(text="日別成績　"+("　｜　".join(f"{d}　{n}件・{u*60/t:.0f}{unit}" for d,n,u,t in rows) or "未完了"))
+
+    def start(self):
+        self.prepare()
+        self.entry.config(state="normal")
+        self.entry.focus_set()
+        self.started = time.monotonic()
+        self.start_button.config(text="やり直す")
+
+    def hint(self, typed):
+        if isinstance(self.target,list):
+            keys = self.target[self.step][1].split("+")
+            msg = "　＋　".join(k+"："+self.routes.get(k,self.routes.get(k.lower(),""))
+                                for k in keys)
+        elif not self.target.startswith(typed):
+            pos = next((i for i,(a,b) in enumerate(zip(typed,self.target)) if a!=b),len(self.target))
+            msg = f"{pos+1} 文字目からお手本と異なります。修正して続けてください。"
+        elif len(typed)<len(self.target):
+            c = self.target[len(typed)]
+            msg = "次は "+{" ":"空白","\n":"改行"}.get(c,c)+"　｜　"+self.routes.get(c,
+                "日本語IMEで入力・変換して確定" if not c.isascii() else "Shiftの組み合わせなどで入力")
+        else:
+            msg = ""
+        self.tip.config(text=msg)
+
+    def edited(self,event=None):
+        if not self.entry.edit_modified():
+            return
+        self.entry.edit_modified(False)
+        if self.started is None or not isinstance(self.target,str):
+            return
+        typed = self.entry.get("1.0","end-1c")
+        if typed == self.target:
+            self.finish()
+        else:
+            self.hint(typed)
+
+    def keypress(self,event):
+        if self.started is None or isinstance(self.target,str):
+            return
+        key = event.keysym.upper()
+        if key.startswith(("SHIFT_", "CONTROL_", "ALT_")):
+            return "break"
+        chord = ("Ctrl+" if event.state & 4 else "") + ("Shift+" if event.state & 1 else "") + key
+        if chord == self.target[self.step][1] and not event.state & 0x20008:
+            self.step += 1
+            if self.step==len(self.target):
+                self.finish()
+            else:
+                self.show_prompt()
+                self.hint("")
+        else:
+            self.tip.config(text="次の操作は "+self.target[self.step][1])
+        return "break"
+
+    def finish(self):
+        seconds = max(time.monotonic()-self.started,0.01)
+        self.started = None
+        units = len(self.target)
+        unit = "字/分" if isinstance(self.target,str) else "操作/分"
+        self.entry.config(state="disabled")
+        with self.db:
+            self.db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?)",(self.layout_id,self.course_id(),
+                            self.index,date.today().isoformat(),seconds,units))
+        self.result.config(text=f"完了　{seconds:.1f} 秒　·　{units*60/seconds:.0f} {unit}")
+        self.tip.config(text="「次の課題」で続けられます。")
+        self.show_history()

@@ -15,6 +15,7 @@ import os
 import sqlite3
 from inertia import Inertia
 from key_usage import KeyUsage, UsageWindow
+from trainer import Trainer
 
 HERE = Path(__file__).resolve().parent
 SERVICE, STATE, LAYOUT, KEYS, MOTION = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(5)]
@@ -421,12 +422,14 @@ class Overlay:
         footer = tk.Frame(root, bg="#182326")
         footer.pack(side="bottom", fill="x", padx=12, pady=(0,4))
         self.stats_window = None
+        self.trainer = None
         self.recording = tk.BooleanVar(value=True)
         self.record_toggle = ttk.Checkbutton(footer, text="記録（接続待ち）", variable=self.recording,
                                              command=self.toggle_recording)
         self.record_toggle.pack(side="left")
         self.stats_button = ttk.Button(footer, text="キー使用統計", command=self.open_stats)
         self.stats_button.pack(side="left", padx=6)
+        ttk.Button(footer, text="タイピング練習", command=self.open_trainer).pack(side="left")
         self.report_keys = False
         self.usage = None
         try:
@@ -453,6 +456,13 @@ class Overlay:
             self.stats_window.win.lift()
         else:
             self.stats_window = UsageWindow(self.root, self.usage, caption, layer_name)
+
+    def open_trainer(self):
+        if self.trainer and self.trainer.win.winfo_exists():
+            self.trainer.win.lift()
+        else:
+            self.trainer = Trainer(self.root,self.model,short,layer_name,
+                                   Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay")
 
     def toggle_recording(self):
         if self.recording.get():
@@ -496,6 +506,8 @@ class Overlay:
                 self.pressed = 0
                 self.flash_until.clear()
                 self.model = value
+                if self.trainer and self.trainer.win.winfo_exists():
+                    self.trainer.set_layout(value)
                 if self.usage:
                     try:
                         self.usage.select_layout(value)
