@@ -1,0 +1,61 @@
+"""Generate the desktop display data from the same inputs as the firmware build."""
+import json
+import re
+import sys
+import zlib
+from pathlib import Path
+
+
+def clean(text):
+    return re.sub(r"/\*.*?\*/|//[^\n]*", "", text, flags=re.S)
+
+
+def parse(keymap, geometry):
+    src = clean(keymap)
+    body = re.search(r"\bkeymap\s*\{\s*compatible\s*=\s*\"zmk,keymap\"\s*;", src)
+    if not body:
+        raise ValueError("Missing keymap node")
+    tail = src[body.end():]
+    layers = []
+    while tail.strip() and not tail.lstrip().startswith("};"):
+        layer = re.match(r'\s*(?:\w+\s*:\s*)?([\w-]+)\s*\{([^{}]*)\}\s*;', tail, re.S)
+        if not layer:
+            raise ValueError("Unsupported layer declaration: " + tail.strip()[:60])
+        contents = layer[2]
+        bindings = re.search(r"(?:^|;)\s*bindings\s*=\s*(.*?)\s*;", contents, re.S)
+        if not bindings:
+            raise ValueError("Missing bindings: " + layer[1])
+        raw = re.sub(r"[<>,]", " ", bindings[1])
+        if raw.strip() and not raw.strip().startswith("&"):
+            raise ValueError("Expected explicit ZMK bindings")
+        keys = [" ".join(k.split()) for k in raw.split("&")[1:]]
+        name = re.search(r'display-name\s*=\s*"([^"]+)"', contents)
+        layers.append([name[1] if name else layer[1], keys])
+        tail = tail[layer.end():]
+    coords = [list(map(int, x.split())) for x in re.findall(
+        r"<&key_physical_attrs\s+([\d\s-]+)>", clean(geometry))]
+    if not coords or any(len(c) != 7 or c[4] for c in coords):
+        raise ValueError("Expected unrotated LiNEA40 physical positions")
+    if not layers or len(layers) > 32 or any(len(keys) != len(coords) for _, keys in layers):
+        raise ValueError("Layer sizes and physical positions disagree")
+    return {"layers": layers, "positions": [c[:4] for c in coords]}
+
+
+def generate(data):
+    payload = zlib.compress(json.dumps(data, ensure_ascii=False).encode("utf-8"), 9)
+    chunks = [payload[i:i+400] for i in range(0, len(payload), 400)]
+    parts = []
+    attrs = []
+    for i, chunk in enumerate(chunks):
+        packet = bytes([i, len(chunks)]) + chunk
+        parts.append("static const uint8_t chunk_%d[] = {%s};" %
+                     (i, ",".join(map(str, packet))))
+        attrs.append("LAYOUT_CHUNK(%d)" % i)
+    return "\n".join(parts) + "\n#define LAYOUT_ATTRS " + ", ".join(attrs) + "\n"
+
+
+if __name__ == "__main__":
+    src, geom, out = map(Path, sys.argv[1:])
+    data = parse(src.read_text("utf-8"), geom.read_text("utf-8"))
+    out.write_text(json.dumps(data, ensure_ascii=False) if out.suffix == ".json" else generate(data),
+                   encoding="utf-8")
