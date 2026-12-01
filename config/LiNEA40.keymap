@@ -60,20 +60,23 @@
 };
 
 &msc_input_listener {
+    // Encoder steps are whole wheel ticks; send 16 high-resolution units per tick.
+    input-processors = <&zip_scroll_scaler 16 1>;
     speed_up {
         layers = <ACTION>;
+        process-next;
         input-processors = <&zip_wheel_scaler 3 1>; //スクロールを3倍速にする
     };
 };
 
 &trackball_listener {
+    // The PMW3610 emits whole wheel ticks on SETTING. SCROLL overrides this path.
+    input-processors = <&zip_scroll_scaler 16 1>;
     scroller {
         layers = <SCROLL>;
         input-processors =
             <&zip_xy_transform INPUT_TRANSFORM_Y_INVERT>,
-            //スクロール方向を逆転,,,,,,,,,,,,,
-            <&zip_xy_scaler 1 16>,
-            //ボール移動量を1/16に減速（数字を大きくするほど遅い）,,,,,,,,,,,,,
+            // Preserve each motion count: 16 counts still represent one wheel tick.
             <&zip_xy_to_scroll_mapper>;
     };
 };
