@@ -89,6 +89,12 @@
     combos {
         compatible = "zmk,combos";
 
+        ClearAllProfiles {
+            bindings = <&bt BT_CLR_ALL>;
+            key-positions = <20 21 28>;
+            layers = <SETTING>;
+        };
+
         PrecisionHold {
             bindings = <&mo 7>;
             key-positions = <7 8>;
@@ -98,11 +104,13 @@
         CenterClick {
             bindings = <&mkp MB3>;
             key-positions = <19 17>;
+            layers = <0 PRECISION>;
         };
 
         RightClick {
             bindings = <&mkp MB2>;
             key-positions = <18 19>;
+            layers = <0 PRECISION>;
         };
 
         scroll_change {
@@ -209,7 +217,7 @@
 &kp F1   &kp F2   &kp F3       &kp F4  &kp F5                      &kp LS(SEMI)  &kp N7  &kp N8  &kp N9  &kp MINUS
 &kp F6   &kp F7   &kp F8       &kp F9  &kp F10                     &kp LS(SQT)   &kp N4  &kp N5  &kp N6  &kp SLASH
 &kp F11  &kp F12  &trans       &trans  &trans                      &trans        &kp N1  &kp N2  &kp N3  &kp ENTER
-&trans   &trans   &bootloader  &none   &trans   &trans    &kp DOT  &kp N0                &trans  &trans  &trans
+&trans   &trans   &trans       &none   &trans   &trans    &kp DOT  &kp N0                &trans  &trans  &trans
             >;
 
             sensor-bindings = <&mouse_scrl SCRL_DOWN SCRL_UP>;
@@ -231,7 +239,7 @@
 &bt BT_SEL 0  &bt BT_SEL 1  &bt BT_SEL 2  &bt BT_SEL 3  &bt BT_SEL 4                              &bt BT_SEL 0    &bt BT_SEL 1  &bt BT_SEL 2  &bt BT_SEL 3  &bt BT_SEL 4
 &trans        &trans        &trans        &trans        &trans                                    &trans          &trans        &trans        &trans        &trans
 &trans        &trans        &trans        &trans        &trans                                    &trans          &trans        &trans        &trans        &bt BT_CLR
-&trans        &trans        &trans        &none         &trans        &bootloader    &bootloader  &studio_unlock                &trans        &trans        &bt BT_CLR_ALL
+&trans        &trans        &trans        &none         &trans        &bootloader    &bootloader  &studio_unlock                &trans        &trans        &none
             >;
 
             sensor-bindings = <&inc_dec_kp RIGHT_ARROW LEFT_ARROW>;
