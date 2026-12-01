@@ -10,12 +10,15 @@ import zlib
 from pathlib import Path
 from tkinter import ttk
 from uuid import UUID
+import struct
+from inertia import Inertia
 
 HERE = Path(__file__).resolve().parent
-SERVICE, STATE, LAYOUT, KEYS = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(4)]
+SERVICE, STATE, LAYOUT, KEYS, MOTION = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(5)]
 events = queue.Queue()
 want_keys = threading.Event()
 want_keys.set()
+want_motion = threading.Event()
 
 
 
@@ -30,22 +33,26 @@ class WorkerEvents:
             self.pipe.send(event)
 
 
-class KeyPreference:
+class Preferences:
     def __init__(self, pipe, enabled):
         self.pipe, self.enabled = pipe, enabled
 
-    def is_set(self):
+    def get(self):
         while self.pipe.poll():
             self.enabled = self.pipe.recv()
         return self.enabled
 
 
+def preferences():
+    return want_keys.is_set(), want_motion.is_set()
+
+
 def ble_worker(pipe, enabled, attempt):
-    global events, want_keys
+    global events
     events = WorkerEvents(pipe)
-    want_keys = KeyPreference(pipe, enabled)
+    settings = Preferences(pipe, enabled)
     try:
-        asyncio.run(follow(attempt))
+        asyncio.run(follow(attempt, settings.get))
     except Exception as exc:
         events.put(("offline", "Bluetooth接続エラー · " + str(exc)))
     finally:
@@ -60,7 +67,7 @@ class Connection:
         self.attempt = 0
         self.next_try = 0
         self.last_tick = time.time()
-        self.enabled = want_keys.is_set()
+        self.enabled = preferences()
         self.status = "機器を検索中"
         self.timer = root.after(0, self.tick)
 
@@ -84,7 +91,7 @@ class Connection:
     def start(self):
         ctx = mp.get_context("spawn")
         pipe, child = ctx.Pipe()
-        self.enabled = want_keys.is_set()
+        self.enabled = preferences()
         proc = ctx.Process(target=ble_worker, args=(child, self.enabled, self.attempt), daemon=True)
         try:
             proc.start()
@@ -131,8 +138,8 @@ class Connection:
                         break
                     elif kind != "pulse":
                         events.put((kind, value))
-                if self.pipe and self.enabled != want_keys.is_set():
-                    self.enabled = want_keys.is_set()
+                if self.pipe and self.enabled != preferences():
+                    self.enabled = preferences()
                     self.pipe.send(self.enabled)
                 if self.pipe and now >= self.deadline:
                     raise TimeoutError(self.status + " · 応答待ちがタイムアウト")
@@ -143,7 +150,7 @@ class Connection:
         self.timer = self.root.after(50, self.tick)
 
 
-async def follow(attempt=0):
+async def follow(attempt=0, get_preferences=preferences):
     try:
         from winrt.windows.devices.bluetooth import BluetoothLEDevice, BluetoothCacheMode
         from winrt.windows.devices.enumeration import DeviceInformation
@@ -168,6 +175,7 @@ async def follow(attempt=0):
 
     while True:
         device = service = char = token = keys = keys_token = None
+        motion = motion_token = None
         gate = [True]
         try:
             selector = BluetoothLEDevice.get_device_selector_from_pairing_state(True)
@@ -203,6 +211,8 @@ async def follow(attempt=0):
                     blocks[index] = buf[2:]
                 elif item.uuid == KEYS:
                     keys = item
+                elif item.uuid == MOTION:
+                    motion = item
                 elif item.uuid == STATE:
                     char = item
             if not char or not total or sorted(blocks) != list(range(total)):
@@ -233,9 +243,35 @@ async def follow(attempt=0):
             events.put(("key_status", "対応" if keys is not None else "右手FW更新"))
             next_read = 0
             next_subscribe = 0
+            events.put(("motion_support", motion is not None))
+            motion_retry = 0
+
+            def on_motion(sender, args):
+                data = bytes(args.characteristic_value)
+                if gate[0] and len(data) == 9:
+                    events.put(("motion", (*struct.unpack("<IhhB", data), time.monotonic())))
+
             while True:
                 now = time.monotonic()
-                if keys is not None and want_keys.is_set() and keys_token is None and now >= next_subscribe:
+                keys_on, inertia_on = get_preferences()
+                if motion is not None and inertia_on and motion_token is None and now >= motion_retry:
+                    try:
+                        motion_token = motion.add_value_changed(on_motion)
+                        ok = await motion.write_client_characteristic_configuration_descriptor_async(CCC.NOTIFY)
+                        if ok != GattCommunicationStatus.SUCCESS:
+                            raise OSError(ok.name)
+                        events.put(("motion_ready", True))
+                    except Exception:
+                        if motion_token is not None:
+                            motion.remove_value_changed(motion_token)
+                        motion_token = None
+                        events.put(("motion_ready", False))
+                        motion_retry = now + 3
+                elif not inertia_on and motion_token is not None:
+                    await motion.write_client_characteristic_configuration_descriptor_async(CCC.NONE)
+                    motion.remove_value_changed(motion_token)
+                    motion_token = None
+                if keys is not None and keys_on and keys_token is None and now >= next_subscribe:
                     try:
                         keys_token = keys.add_value_changed(notify_keys)
                         ok = await keys.write_client_characteristic_configuration_descriptor_async(CCC.NOTIFY)
@@ -249,7 +285,7 @@ async def follow(attempt=0):
                         keys_token = None
                         next_subscribe = now + 3
                         events.put(("key_status", "通知未接続"))
-                elif keys_token is not None and not want_keys.is_set():
+                elif keys_token is not None and not keys_on:
                     await keys.write_client_characteristic_configuration_descriptor_async(CCC.NONE)
                     keys.remove_value_changed(keys_token)
                     keys_token = None
@@ -275,7 +311,8 @@ async def follow(attempt=0):
             return
         finally:
             gate[0] = False
-            for obj, action, args in ((keys, "remove_value_changed", (keys_token,)),
+            for obj, action, args in ((motion, "remove_value_changed", (motion_token,)),
+                                      (keys, "remove_value_changed", (keys_token,)),
                                       (char, "remove_value_changed", (token,)),
                                       (service, "close", ()), (device, "close", ())):
                 if obj is not None and None not in args:
@@ -350,6 +387,7 @@ class Overlay:
         self.paint_mask = 0
         self.mask = 1
         self.live = False
+        self.inertia = Inertia()
         root.title("LiNEA40  ·  Layer Monitor")
         root.attributes("-topmost", True)
         root.configure(bg="#182326")
@@ -368,6 +406,10 @@ class Overlay:
         self.key_toggle = ttk.Checkbutton(bar, text="押下表示", variable=self.show_keys,
                                           command=self.toggle_keys)
         self.key_toggle.pack(side="right", padx=4)
+        self.inertia_on = tk.BooleanVar(value=False)
+        self.inertia_toggle = ttk.Checkbutton(bar, text="慣性", variable=self.inertia_on,
+                                              command=self.toggle_inertia, state="disabled")
+        self.inertia_toggle.pack(side="right", padx=4)
         ttk.Button(bar, text="再接続", command=lambda: self.connection.reconnect()).pack(side="right", padx=4)
         self.show_combos = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="コンボ", variable=self.show_combos, command=self.draw).pack(side="right")
@@ -391,6 +433,7 @@ class Overlay:
             except queue.Empty:
                 break
             if kind == "layout":
+                self.inertia.reset()
                 ball_modes = value.get("trackball")
                 if value.get("layers") == self.snapshot["layers"] and value.get("positions") == self.snapshot["positions"]:
                     value = {**self.snapshot, **value}
@@ -412,10 +455,30 @@ class Overlay:
                 self.key_toggle.configure(text="押下表示" if value == "対応" else "押下表示（" + value + "）")
                 continue
             elif kind == "mask":
+                if value != self.mask:
+                    self.inertia.reset()
                 changed |= not self.live or self.mask != value
                 self.mask, self.live = value, True
                 continue
+            elif kind == "motion":
+                stamp, dx, dy, layer, received = value
+                if (self.inertia_on.get() and self.live and self.mask.bit_length()-1 == layer
+                        and time.monotonic() - received < 0.10):
+                    self.inertia.motion(stamp, dx, dy, received)
+                continue
+            elif kind == "motion_support":
+                if not value:
+                    self.inertia_on.set(False)
+                    self.toggle_inertia()
+                self.inertia_toggle.configure(state="normal" if value else "disabled",
+                                              text="慣性" if value else "慣性（右手FW更新）")
+                continue
+            elif kind == "motion_ready":
+                self.inertia_toggle.configure(text="慣性" if value else "慣性（再試行中）")
+                continue
             else:
+                self.inertia.reset()
+                self.inertia_toggle.configure(state="disabled")
                 self.pressed = 0
                 self.flash_until.clear()
                 self.mask, self.live = 1, False
@@ -424,7 +487,17 @@ class Overlay:
         if changed:
             self.draw()
         self.paint_keys()
+        if self.live and self.inertia_on.get():
+            self.inertia.advance(time.monotonic())
         self.root.after(20, self.poll)
+
+    def toggle_inertia(self):
+        self.inertia.reset()
+        if self.inertia_on.get():
+            want_motion.set()
+        else:
+            want_motion.clear()
+            self.inertia_toggle.configure(text="慣性")
 
     def draw(self):
         layers = self.model["layers"]
