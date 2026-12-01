@@ -11,13 +11,17 @@ from pathlib import Path
 from tkinter import ttk
 from uuid import UUID
 import struct
+import os
+import sqlite3
 from inertia import Inertia
+from key_usage import KeyUsage, UsageWindow
 
 HERE = Path(__file__).resolve().parent
 SERVICE, STATE, LAYOUT, KEYS, MOTION = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(5)]
 events = queue.Queue()
 want_keys = threading.Event()
 want_keys.set()
+want_record = threading.Event()
 want_motion = threading.Event()
 
 
@@ -44,7 +48,7 @@ class Preferences:
 
 
 def preferences():
-    return want_keys.is_set(), want_motion.is_set()
+    return want_keys.is_set() or want_record.is_set(), want_motion.is_set()
 
 
 def ble_worker(pipe, enabled, attempt):
@@ -273,6 +277,7 @@ async def follow(attempt=0, get_preferences=preferences):
                     motion_token = None
                 if keys is not None and keys_on and keys_token is None and now >= next_subscribe:
                     try:
+                        events.put(("keys_reset", None))
                         keys_token = keys.add_value_changed(notify_keys)
                         ok = await keys.write_client_characteristic_configuration_descriptor_async(CCC.NOTIFY)
                         if ok != GattCommunicationStatus.SUCCESS:
@@ -289,7 +294,7 @@ async def follow(attempt=0, get_preferences=preferences):
                     await keys.write_client_characteristic_configuration_descriptor_async(CCC.NONE)
                     keys.remove_value_changed(keys_token)
                     keys_token = None
-                    events.put(("keys", 0))
+                    events.put(("keys_sample", 0))
                 if now < next_read:
                     await asyncio.sleep(0.12)
                     continue
@@ -305,7 +310,7 @@ async def follow(attempt=0, get_preferences=preferences):
                     before_keys = keys_version[0]
                     sample = await read(keys)
                     if keys_version[0] == before_keys and len(sample) == 8:
-                        events.put(("keys", int.from_bytes(sample, "little")))
+                        events.put(("keys_sample", int.from_bytes(sample, "little")))
         except Exception as exc:
             events.put(("offline", "未接続 · " + str(exc)))
             return
@@ -413,8 +418,26 @@ class Overlay:
         ttk.Button(bar, text="再接続", command=lambda: self.connection.reconnect()).pack(side="right", padx=4)
         self.show_combos = tk.BooleanVar(value=True)
         ttk.Checkbutton(bar, text="コンボ", variable=self.show_combos, command=self.draw).pack(side="right")
-        self.detail = tk.Label(root, bg="#182326", fg="#aee1d3", font=("Yu Gothic UI", 10))
-        self.detail.pack(side="bottom", pady=(0, 4))
+        footer = tk.Frame(root, bg="#182326")
+        footer.pack(side="bottom", fill="x", padx=12, pady=(0,4))
+        self.stats_window = None
+        self.recording = tk.BooleanVar(value=True)
+        self.record_toggle = ttk.Checkbutton(footer, text="記録（接続待ち）", variable=self.recording,
+                                             command=self.toggle_recording)
+        self.record_toggle.pack(side="left")
+        self.stats_button = ttk.Button(footer, text="キー使用統計", command=self.open_stats)
+        self.stats_button.pack(side="left", padx=6)
+        self.report_keys = False
+        self.usage = None
+        try:
+            self.usage = KeyUsage(Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay"/"key-usage.sqlite3")
+            self.toggle_recording()
+        except (OSError, sqlite3.Error) as exc:
+            self.recording.set(False)
+            self.record_toggle.configure(state="disabled", text=f"記録を開始できません（{exc}）")
+            self.stats_button.configure(state="disabled")
+        self.detail = tk.Label(footer, bg="#182326", fg="#aee1d3", font=("Yu Gothic UI", 10))
+        self.detail.pack(side="left", expand=True)
         self.canvas = tk.Canvas(root, bg="#182326", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=9, pady=7)
         self.canvas.bind("<Configure>", lambda _: self.draw())
@@ -424,6 +447,38 @@ class Overlay:
     def choices(self):
         self.choice["values"] = ["自動追従"] + [layer_name(x[0]) for x in self.model["layers"]]
         self.choice.current(0)
+
+    def open_stats(self):
+        if self.stats_window and self.stats_window.win.winfo_exists():
+            self.stats_window.win.lift()
+        else:
+            self.stats_window = UsageWindow(self.root, self.usage, caption, layer_name)
+
+    def toggle_recording(self):
+        if self.recording.get():
+            try:
+                self.usage.acquire()
+            except OSError:
+                self.recording.set(False)
+                self.record_toggle.configure(text="記録停止（他の起動分を確認）")
+                return
+            want_record.set()
+            if self.live and self.usage.layout is None:
+                try:
+                    self.usage.select_layout(self.model)
+                except sqlite3.Error as exc:
+                    self.record_failed(exc)
+                    return
+        else:
+            self.usage.release()
+            want_record.clear()
+        self.record_status()
+
+    def record_status(self):
+        if self.usage:
+            active = self.live and self.report_keys and self.usage.previous is not None
+            self.record_toggle.configure(text=("記録中" if active else "記録（通知待ち）")
+                                         if self.recording.get() else "記録停止")
 
     def poll(self):
         changed = False
@@ -441,8 +496,26 @@ class Overlay:
                 self.pressed = 0
                 self.flash_until.clear()
                 self.model = value
+                if self.usage:
+                    try:
+                        self.usage.select_layout(value)
+                    except sqlite3.Error as exc:
+                        self.record_failed(exc)
                 self.choices()
-            elif kind == "keys":
+            elif kind == "keys_reset":
+                if self.usage:
+                    self.usage.previous = None
+                continue
+            elif kind in ("keys", "keys_sample"):
+                if self.usage:
+                    try:
+                        first = self.usage.previous is None
+                        self.usage.observe(value, self.mask.bit_length()-1,
+                                           kind == "keys" and self.recording.get() and self.live)
+                        if first:
+                            self.record_status()
+                    except sqlite3.Error as exc:
+                        self.record_failed(exc)
                 if self.show_keys.get():
                     rising = value & ~self.pressed
                     while rising:
@@ -452,6 +525,8 @@ class Overlay:
                 self.pressed = value if self.show_keys.get() else 0
                 continue
             elif kind == "key_status":
+                self.report_keys = value == "対応"
+                self.record_status()
                 self.key_toggle.configure(text="押下表示" if value == "対応" else "押下表示（" + value + "）")
                 continue
             elif kind == "mask":
@@ -459,6 +534,7 @@ class Overlay:
                     self.inertia.reset()
                 changed |= not self.live or self.mask != value
                 self.mask, self.live = value, True
+                self.record_status()
                 continue
             elif kind == "motion":
                 stamp, dx, dy, layer, received = value
@@ -477,11 +553,15 @@ class Overlay:
                 self.inertia_toggle.configure(text="慣性" if value else "慣性（再試行中）")
                 continue
             else:
+                if self.usage:
+                    self.usage.previous = None
+                self.report_keys = False
                 self.inertia.reset()
                 self.inertia_toggle.configure(state="disabled")
                 self.pressed = 0
                 self.flash_until.clear()
                 self.mask, self.live = 1, False
+                self.record_status()
                 self.status.config(text=value)
             changed = True
         if changed:
@@ -490,6 +570,12 @@ class Overlay:
         if self.live and self.inertia_on.get():
             self.inertia.advance(time.monotonic())
         self.root.after(20, self.poll)
+
+    def record_failed(self, exc):
+        self.recording.set(False)
+        self.toggle_recording()
+        self.usage.layout = None
+        self.record_toggle.configure(text=f"保存エラー（{exc}）")
 
     def toggle_inertia(self):
         self.inertia.reset()
