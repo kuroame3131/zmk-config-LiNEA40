@@ -1,4 +1,28 @@
-on: [push, pull_request, workflow_dispatch]
+name: Build LiNEA40 firmware
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'config/**'
+      - 'dts/**'
+      - 'overlay_module/**'
+      - 'zephyr/**'
+      - 'build.yaml'
+      - '.github/workflows/build.yml'
+  pull_request:
+    paths:
+      - 'config/**'
+      - 'dts/**'
+      - 'overlay_module/**'
+      - 'zephyr/**'
+      - 'build.yaml'
+      - '.github/workflows/build.yml'
+  workflow_dispatch:
+
+concurrency:
+  group: firmware-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build:
