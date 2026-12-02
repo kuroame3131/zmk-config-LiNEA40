@@ -3,6 +3,7 @@ from collections import deque
 import ctypes
 from ctypes import wintypes
 import json
+import tempfile
 import time
 import tkinter as tk
 from tkinter import ttk
@@ -29,6 +30,9 @@ class Coach:
             saved = {}
         if not isinstance(saved, dict):
             saved = {}
+        saved = {k:v for k,v in saved.items()
+                 if (k=="alpha" and isinstance(v,str)) or isinstance(v,bool)}
+        self.recovery_since = None
         self.fade = tk.BooleanVar(value=saved.get("fade", False))
         self.rhythm = tk.BooleanVar(value=saved.get("rhythm",True))
         self.taps = deque()
@@ -138,9 +142,23 @@ class Coach:
             self.badge.pack_forget()
 
     def changed(self,event=None):
-        self.path.parent.mkdir(parents=True,exist_ok=True)
-        self.path.write_text(json.dumps(dict(top=self.top.get(),alpha=self.alpha.get(),
-                                            fade=self.fade.get(),pet=self.pet.get(),rhythm=self.rhythm.get())), "utf-8")
+        temporary = None
+        try:
+            self.path.parent.mkdir(parents=True,exist_ok=True)
+            with tempfile.NamedTemporaryFile(mode="w",encoding="utf-8",dir=self.path.parent,
+                                             prefix="display-",suffix=".tmp",delete=False) as out:
+                temporary = Path(out.name)
+                json.dump(dict(top=self.top.get(),alpha=self.alpha.get(),fade=self.fade.get(),
+                               pet=self.pet.get(),rhythm=self.rhythm.get()),out)
+            temporary.replace(self.path)
+        except OSError:
+            self.ui.status.config(text="表示設定は今回の起動中のみ適用")
+        finally:
+            if temporary and temporary.exists():
+                try:
+                    temporary.unlink()
+                except OSError:
+                    pass
         self.snapshot = None
         self.set_pet()
         self.ui.draw()
@@ -149,8 +167,13 @@ class Coach:
         ui = self.ui
         special = self.click.get() or self.mode.get()!=self.modes[0]
         if special and all(user.GetAsyncKeyState(k)&0x8000 for k in (17,18,119)):
-            self.click.set(False)
-            self.mode.set(self.modes[0])
+            if self.recovery_since is None:
+                self.recovery_since = now
+            elif now-self.recovery_since >= 1:
+                self.click.set(False)
+                self.mode.set(self.modes[0])
+        else:
+            self.recovery_since = None
         mode = self.mode.get()
         editing = bool(ui.settings.winfo_ismapped() or ui.panel)
         show = editing or mode == self.modes[0]
@@ -199,12 +222,13 @@ class Coach:
         layer = self.ui.choice.current()-1
         if layer < 0:
             layer = self.ui.mask.bit_length()-1
-        snapshot = (usage.db.total_changes,usage.layout,layer,self.fade.get(),self.pet.get())
+        external_version = usage.db.execute("PRAGMA data_version").fetchone()[0]
+        snapshot = (external_version,usage.db.total_changes,usage.layout,layer,self.fade.get(),self.pet.get())
         if snapshot == self.snapshot:
             return
         self.snapshot = snapshot
         if self.pet.get():
-            hits = usage.db.execute("SELECT COALESCE(SUM(hits),0) FROM counts").fetchone()[0]
+            hits = usage.lifetime_hits(external_version)
             ms,best = usage.db.execute("SELECT hidden_ms,best_ms FROM growth WHERE id=1").fetchone()
             points = hits + ms//1000
             level = sum(points >= threshold for threshold in (100,1000,5000))

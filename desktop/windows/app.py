@@ -492,6 +492,10 @@ class Overlay:
         self.coach = Coach(self, coach_controls, strip)
         self.canvas = tk.Canvas(root, bg="#191c22", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=9, pady=7)
+        self.combo_targets = {}
+        self.hover_combo = ()
+        self.canvas.bind("<Motion>", self.combo_motion)
+        self.canvas.bind("<Leave>", lambda _: self.set_hover(()))
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.choices()
         self.poll()
@@ -512,6 +516,9 @@ class Overlay:
     def show_panel(self, name):
         root = self.root
         if self.panel == name:
+            if name == "stats" and self.trainer is not None:
+                self.show_panel("trainer")
+                return
             self.close_panels()
             (self.trainer_button if name == "trainer" else self.stats_button).focus_set()
             return
@@ -573,6 +580,9 @@ class Overlay:
 
     def close(self):
         self.close_panels()
+        if self.usage:
+            self.usage.release()
+            self.usage.db.close()
         self.connection.close()
 
     def toggle_recording(self):
@@ -638,15 +648,17 @@ class Overlay:
                 value, stamp = value if kind == "keys" else (value, None)
                 if self.usage:
                     try:
-                        first = self.usage.previous is None
-                        if kind=="keys" and self.recording.get() and self.live:
-                            self.coach.input(self.usage.previous,value,stamp,self.model["layers"][self.mask.bit_length()-1][1])
-                        else:
-                            self.coach.reset_input()
-                        self.usage.observe(value, self.mask.bit_length()-1,
-                                           kind == "keys" and self.recording.get() and self.live, stamp, hidden=self.coach.hidden)
-                        if first:
-                            self.record_status()
+                        # A matching heartbeat confirms state without creating an input edge.
+                        if kind != "keys_sample" or value != self.usage.previous:
+                            first = self.usage.previous is None
+                            if kind=="keys" and self.recording.get() and self.live:
+                                self.coach.input(self.usage.previous,value,stamp,self.model["layers"][self.mask.bit_length()-1][1])
+                            else:
+                                self.coach.reset_input()
+                            self.usage.observe(value, self.mask.bit_length()-1,
+                                               kind == "keys" and self.recording.get() and self.live, stamp, hidden=self.coach.hidden)
+                            if first:
+                                self.record_status()
                     except sqlite3.Error as exc:
                         self.record_failed(exc)
                 if self.show_keys.get():
@@ -663,6 +675,7 @@ class Overlay:
                 self.key_toggle.configure(text="押下表示" if value == "対応" else "押下表示（" + value + "）")
                 continue
             elif kind == "mask":
+                value = (value & ((1 << len(self.model["layers"]))-1)) or 1
                 if value != self.mask:
                     self.inertia.reset()
                 changed |= not self.live or self.mask != value
@@ -733,6 +746,8 @@ class Overlay:
         elif self.choice.current() == 0 and self.status.cget("text").startswith("プレビュー"):
             self.status.config(text="未接続 · 同梱配列または直近の実機配列")
         c = self.canvas
+        self.hover_combo = ()
+        self.combo_targets.clear()
         c.delete("all")
         pos = self.model["positions"]
         sx = c.winfo_width()/max(x+w for w,h,x,y in pos)
@@ -833,8 +848,17 @@ class Overlay:
             l,t,r,b = canvas.bbox(item)
             bg = canvas.create_rectangle(l-2,t,r+2,b,fill="#342e24",outline="#826b48",tags=(tag,))
             canvas.tag_lower(bg,item)
-            canvas.tag_bind(tag,"<Enter>",lambda _, ps=positions:self.highlight(ps,True))
-            canvas.tag_bind(tag,"<Leave>",lambda _, ps=positions:self.highlight(ps,False))
+            self.combo_targets[tag] = tuple(positions)
+
+    def combo_motion(self, event):
+        tags = self.canvas.gettags("current")
+        self.set_hover(next((self.combo_targets[t] for t in tags if t in self.combo_targets), ()))
+
+    def set_hover(self, positions):
+        if positions != self.hover_combo:
+            self.highlight(self.hover_combo, False)
+            self.highlight(positions, True)
+            self.hover_combo = positions
 
     def highlight(self, positions, on):
         for pos in positions:

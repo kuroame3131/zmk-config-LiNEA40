@@ -89,6 +89,8 @@ class KeyUsage:
         self.previous = None
         self.reset_rhythm()
         self.layout = None
+        self.hit_cache = None
+        self.hit_version = None
         self.lock_path = path.with_suffix(".lock")
         self.lock = None
 
@@ -209,6 +211,15 @@ class KeyUsage:
                                 (blind_gap,round((stamp-self.blind_since)*1000)))
             self.db.executemany("""INSERT INTO counts VALUES (?,?,?,?,1)
                 ON CONFLICT(layout,day,layer,pos) DO UPDATE SET hits=hits+1""", rows)
+
+        if self.hit_cache is not None:
+            self.hit_cache += len(rows)
+
+    def lifetime_hits(self, external_version):
+        if self.hit_cache is None or self.hit_version != external_version:
+            self.hit_cache = self.db.execute("SELECT COALESCE(SUM(hits),0) FROM counts").fetchone()[0]
+            self.hit_version = external_version
+        return self.hit_cache
 
     def totals(self, layout, layer, days, end=None):
         end = end or date.today()
