@@ -427,9 +427,13 @@ class Overlay:
         self.record_toggle = ttk.Checkbutton(footer, text="記録（接続待ち）", variable=self.recording,
                                              command=self.toggle_recording)
         self.record_toggle.pack(side="left")
-        self.stats_button = ttk.Button(footer, text="キー使用統計", command=self.open_stats)
+        self.stats_button = ttk.Button(footer, text="キー使用統計 (F7)", command=self.open_stats)
         self.stats_button.pack(side="left", padx=6)
-        ttk.Button(footer, text="タイピング練習", command=self.open_trainer).pack(side="left")
+        self.trainer_button = ttk.Button(footer, text="タイピング練習 (F6)", command=self.toggle_trainer)
+        self.trainer_button.pack(side="left")
+        root.bind("<F6>", self.toggle_trainer)
+        root.bind("<F7>", self.open_stats)
+        self.panel = None
         self.report_keys = False
         self.usage = None
         try:
@@ -451,18 +455,80 @@ class Overlay:
         self.choice["values"] = ["自動追従"] + [layer_name(x[0]) for x in self.model["layers"]]
         self.choice.current(0)
 
-    def open_stats(self):
-        if self.stats_window and self.stats_window.win.winfo_exists():
-            self.stats_window.win.lift()
-        else:
-            self.stats_window = UsageWindow(self.root, self.usage, caption, layer_name)
+    def open_stats(self, event=None):
+        if self.usage and not self.stats_button.instate(["disabled"]):
+            self.show_panel("stats")
+        return "break"
 
-    def open_trainer(self):
-        if self.trainer and self.trainer.win.winfo_exists():
-            self.trainer.win.lift()
+    def toggle_trainer(self, event=None):
+        self.show_panel("trainer")
+        return "break"
+
+    def show_panel(self, name):
+        root = self.root
+        if self.panel == name:
+            self.close_panels()
+            (self.trainer_button if name == "trainer" else self.stats_button).focus_set()
+            return
+        if self.panel is None:
+            root.update_idletasks()
+            self.monitor_geometry = root.geometry() if root.state() == "normal" else None
+            self.monitor_minimum = root.minsize()
+            self.monitor_size = root.winfo_width(), root.winfo_height()
+        elif self.panel == "trainer":
+            self.trainer.win.pack_forget()
         else:
-            self.trainer = Trainer(self.root,self.model,short,layer_name,
-                                   Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay")
+            self.stats_window.close()
+            self.stats_window = None
+
+        if name == "trainer":
+            if self.trainer is None:
+                self.trainer = Trainer(root, self.model, short, layer_name,
+                                       Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay",
+                                       self.toggle_trainer, self.open_stats)
+            frame = self.trainer.win
+            root.update_idletasks()
+            height = max(340, self.trainer.practice.winfo_reqheight())
+        else:
+            self.stats_window = UsageWindow(root, self.usage, caption, layer_name)
+            frame = self.stats_window.win
+            height = 320
+        self.panel = name
+        frame.configure(height=height)
+        frame.pack_propagate(False)
+        frame.pack(side="bottom", fill="x", before=self.canvas)
+        limit = root.winfo_screenheight()-80
+        root.minsize(self.monitor_minimum[0], min(limit, self.monitor_minimum[1]+height))
+        if self.monitor_geometry and root.state() == "normal":
+            width, original_height = self.monitor_size
+            expanded = min(limit, original_height+height)
+            y = max(0, min(root.winfo_y(), root.winfo_screenheight()-expanded-70))
+            root.geometry(f"{width}x{expanded}+{root.winfo_x()}+{y}")
+        self.trainer_button.configure(text="練習を閉じる (F6)" if name=="trainer" else "タイピング練習 (F6)")
+        self.stats_button.configure(text="統計を閉じる (F7)" if name=="stats" else "キー使用統計 (F7)")
+        if name == "trainer" and self.trainer.started is not None:
+            self.trainer.entry.focus_set()
+        else:
+            frame.focus_set()
+
+    def close_panels(self):
+        if self.trainer:
+            self.trainer.close()
+            self.trainer = None
+        if self.stats_window:
+            self.stats_window.close()
+            self.stats_window = None
+        if self.panel is not None:
+            self.root.minsize(*self.monitor_minimum)
+            if self.root.state() == "normal" and self.monitor_geometry:
+                self.root.geometry(self.monitor_geometry)
+        self.panel = None
+        self.trainer_button.configure(text="タイピング練習 (F6)")
+        self.stats_button.configure(text="キー使用統計 (F7)")
+
+    def close(self):
+        self.close_panels()
+        self.connection.close()
 
     def toggle_recording(self):
         if self.recording.get():
@@ -717,5 +783,5 @@ if __name__ == "__main__":
     root = tk.Tk()
     ui = Overlay(root)
     ui.connection = Connection(root)
-    root.protocol("WM_DELETE_WINDOW", ui.connection.close)
+    root.protocol("WM_DELETE_WINDOW", ui.close)
     root.mainloop()

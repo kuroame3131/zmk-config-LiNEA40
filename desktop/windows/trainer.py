@@ -103,7 +103,7 @@ def courses(model, short, name):
 class Trainer:
     duration = 60
 
-    def __init__(self, root, model, short, name, directory):
+    def __init__(self, root, model, short, name, directory, toggle_trainer, open_stats):
         directory.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory/"trainer.sqlite3")
         self.db.execute("""CREATE TABLE IF NOT EXISTS attempts (
@@ -114,11 +114,9 @@ class Trainer:
             units INTEGER, mistakes INTEGER, inputs INTEGER, lessons INTEGER)""")
         self.timer = None
         self.started = None
-        self.win = tk.Toplevel(root)
-        self.win.transient(root)
-        self.win.title("LiNEA40 · タイピング練習")
-        self.win.geometry("780x570")
-        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.toggle_trainer = toggle_trainer
+        self.open_stats = open_stats
+        self.win = ttk.Frame(root)
         frame = ttk.Frame(self.win, padding=12)
         self.practice = frame
         frame.pack(fill="both", expand=True)
@@ -134,7 +132,7 @@ class Trainer:
         self.course.bind("<<ComboboxSelected>>", lambda _: self.select())
         self.heading = ttk.Label(frame, padding=(0,6))
         self.heading.pack(anchor="w")
-        self.prompt = tk.Text(frame, height=5, wrap="word", font=("Yu Gothic UI",12),
+        self.prompt = tk.Text(frame, height=3, wrap="word", font=("Yu Gothic UI",12),
                               bg="#203336", fg="#edfaf6", padx=8,pady=6, state="disabled")
         self.prompt.pack(fill="both",expand=True)
         self.prompt.tag_configure("done", foreground="#80bcb0")
@@ -143,7 +141,7 @@ class Trainer:
         self.preview.pack(anchor="w")
         self.tip = ttk.Label(frame, wraplength=730, padding=(0,6))
         self.tip.pack(anchor="w")
-        self.entry = tk.Text(frame,height=4,wrap="word",font=("Yu Gothic UI",12),undo=True)
+        self.entry = tk.Text(frame,height=2,wrap="word",font=("Yu Gothic UI",12),undo=True)
         self.entry.pack(fill="both",expand=True)
         self.entry.tag_configure("error", foreground="#ffffff",background="#aa373d",underline=True)
         self.entry.bind("<<Modified>>", self.edited)
@@ -160,18 +158,57 @@ class Trainer:
         self.result.pack(anchor="w")
         self.history = ttk.Label(frame)
         self.history.pack(anchor="w")
-        self.scores = ttk.Frame(self.win,padding=24)
+        self.scores = ttk.Frame(self.win,padding=10)
         ttk.Label(self.scores,text="練習結果",font=("Yu Gothic UI",16,"bold")).pack(anchor="w")
-        self.score_title = ttk.Label(self.scores,font=("Yu Gothic UI",22,"bold"),padding=(0,12))
+        self.score_title = ttk.Label(self.scores,font=("Yu Gothic UI",22,"bold"),padding=(0,4))
         self.score_title.pack(anchor="w")
         self.metrics = ttk.Label(self.scores,justify="left")
         self.metrics.pack(anchor="w")
         self.past = ttk.Label(self.scores,justify="left",padding=(0,12))
         self.past.pack(anchor="w")
-        ttk.Button(self.scores,text="もう一度（60秒）",command=self.start).pack(anchor="w")
-        ttk.Button(self.scores,text="コース選択へ",command=self.select).pack(anchor="w",pady=5)
+        actions = ttk.Frame(self.scores)
+        actions.pack(anchor="w", pady=4)
+        ttk.Button(actions,text="もう一度（60秒）",command=self.start).pack(side="left")
+        ttk.Button(actions,text="コース選択へ",command=self.select).pack(side="left", padx=6)
+        ttk.Label(bar, text="↑↓  コース    Space / Enter  開始    F5  リトライ    Esc  コース選択").pack(side="right")
+        ttk.Label(self.scores, text="Space / Enter  再挑戦    Esc  コース選択").pack(anchor="w")
+        # Handle commands before Text or Button class bindings consume the event.
+        tag = str(self.win)
+        stack = list(self.win.winfo_children())
+        while stack:
+            widget = stack.pop()
+            widget.bindtags((tag, *widget.bindtags()))
+            stack.extend(widget.winfo_children())
+        for key in ("space", "Return", "KP_Enter", "F5", "Escape", "F6", "F7", "Up", "Down"):
+            self.win.bind("<"+key+">", self.command)
         self.layout_id = None
         self.set_layout(model)
+
+    def command(self, event):
+        key = event.keysym
+        if key == "F6":
+            self.toggle_trainer()
+        elif key == "F7":
+            self.open_stats()
+        elif key in ("Up", "Down"):
+            if event.widget != self.win or self.started is not None or self.scores.winfo_manager():
+                return
+            index = self.course.current() + (1 if key == "Down" else -1)
+            self.course.current(index % len(self.catalog))
+            self.select()
+        elif key == "Escape":
+            self.select()
+            self.win.focus_set()
+        elif key == "F5":
+            self.stop_clock()
+            self.start()
+        elif self.started is None:
+            if isinstance(event.widget, (ttk.Button, ttk.Combobox)):
+                return
+            self.start()
+        else:
+            return
+        return "break"
 
     def open_note(self):
         selected = filedialog.askopenfilename(parent=self.win,title="練習に使う講義ノート",
@@ -420,8 +457,10 @@ class Trainer:
         unit = "字" if isinstance(self.target,str) else "操作"
         self.practice.pack_forget()
         self.scores.pack(fill="both",expand=True)
+        if self.win.winfo_ismapped():
+            self.win.focus_set()
         self.score_title.config(text=f"{score:,} 点")
-        self.metrics.config(text=f"{self.course.get()}　·　{self.duration} 秒\n\n"
+        self.metrics.config(text=f"{self.course.get()}　·　{self.duration} 秒\n"
                             f"正しく進んだ量　{units} {unit}　　速度　{units*60/self.duration:.1f} {unit}/分\n"
                             f"正確率　{accuracy:.1%}　　ミス　{self.mistakes}　　完了課題　{self.completed}\n"
                             "スコア ＝ 正しく進んだ量 × 100 × 正確率")
@@ -429,5 +468,5 @@ class Trainer:
                       if prior[0] else "この条件で初めての記録です")
         daily = self.db.execute("""SELECT day,count(*),max(score) FROM rounds
             WHERE layout=? AND course=? AND seconds=? GROUP BY day ORDER BY day DESC LIMIT 3""",key)
-        self.past.config(text=comparison+"\n\n日別成績（今回を含む）\n"+
+        self.past.config(text=comparison+"\n日別成績（今回を含む）\n"+
                          "\n".join(f"{day}　{n} 回　最高 {best:,} 点" for day,n,best in daily))

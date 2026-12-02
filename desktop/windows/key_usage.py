@@ -82,10 +82,7 @@ class KeyUsage:
 class UsageWindow:
     def __init__(self, root, usage, caption, name):
         self.usage, self.caption, self.name = usage, caption, name
-        self.win = tk.Toplevel(root)
-        self.win.title("LiNEA40 · キー使用統計")
-        self.win.geometry("940x360")
-        self.win.minsize(680, 280)
+        self.win = ttk.Frame(root)
         bar = ttk.Frame(self.win, padding=6)
         bar.pack(fill="x")
         self.selectors = []
@@ -119,7 +116,11 @@ class UsageWindow:
                 self.layout.current(ids.index(selected) if selected in ids else 0)
                 self.set_model()
         self.draw()
-        self.win.after(1000, self.refresh)
+        self.timer = self.win.after(1000, self.refresh)
+
+    def close(self):
+        self.win.after_cancel(self.timer)
+        self.win.destroy()
 
     def set_model(self):
         key = self.ids[self.layout.current()]
