@@ -21,6 +21,7 @@ from coach import Coach
 HERE = Path(__file__).resolve().parent
 SERVICE, STATE, LAYOUT, KEYS, MOTION = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(5)]
 events = queue.Queue()
+want_effects = threading.Event()
 want_keys = threading.Event()
 want_keys.set()
 want_record = threading.Event()
@@ -50,7 +51,7 @@ class Preferences:
 
 
 def preferences():
-    return want_keys.is_set() or want_record.is_set(), want_motion.is_set()
+    return want_keys.is_set() or want_record.is_set() or want_effects.is_set(), want_motion.is_set()
 
 
 def ble_worker(pipe, enabled, attempt):
@@ -393,6 +394,12 @@ def apply_theme(root):
     ink, muted, accent = "#eef2f6", "#b3bdca", "#8eddec"
     style.configure(".", background=bg, foreground=ink, font=("Yu Gothic UI", 9),
                     bordercolor=edge, lightcolor=bg, darkcolor=bg, focuscolor=accent)
+    style.configure("Treeview", background=panel, fieldbackground=panel, foreground=ink,
+                    bordercolor=edge, rowheight=23)
+    style.map("Treeview", background=[("selected", "#305564")], foreground=[("selected", ink)])
+    style.configure("Treeview.Heading", background="#303844", foreground=ink,
+                    lightcolor=edge, darkcolor=edge, padding=(4, 2))
+    style.map("Treeview.Heading", background=[("pressed", "#374956"), ("active", "#384653")])
     style.configure("TButton", background=panel, padding=(10, 4), relief="flat")
     style.map("TButton", background=[("pressed", "#374956"), ("active", "#353e49")],
               foreground=[("disabled", "#929aa6")])
@@ -492,7 +499,10 @@ class Overlay:
         strip.pack(side="bottom",fill="x")
         self.legends = {}
         self.legend_colors = {}
+        self.effect_mask = None
         self.coach = Coach(self, coach_controls, strip)
+        self.coach.rhythm.trace_add("write", self.sync_effects)
+        self.sync_effects()
         self.canvas = tk.Canvas(root, bg="#191c22", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=9, pady=7)
         self.combo_targets = {}
@@ -502,6 +512,20 @@ class Overlay:
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.choices()
         self.poll()
+
+    def sync_effects(self, *_):
+        if self.coach.rhythm.get():
+            want_effects.set()
+        else:
+            want_effects.clear()
+        self.effect_mask = None
+        self.coach.reset_input()
+
+    def practice_effect(self, event):
+        if self.live and self.report_keys and self.effect_mask is not None:
+            return
+        if self.coach.rhythm.get() and (event.char and event.char.isprintable() or event.keysym == "BackSpace"):
+            self.coach.strike(time.monotonic(), event.keysym != "BackSpace", event.keysym == "BackSpace")
 
     def choices(self):
         self.choice["values"] = ["自動追従"] + [layer_name(x[0]) for x in self.model["layers"]]
@@ -540,7 +564,7 @@ class Overlay:
             if self.trainer is None:
                 self.trainer = Trainer(root, self.model, short, layer_name,
                                        Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay",
-                                       self.toggle_trainer, self.open_stats, self.usage)
+                                       self.toggle_trainer, self.open_stats, self.usage, self.practice_effect)
             frame = self.trainer.win
             root.update_idletasks()
             height = max(340, self.trainer.practice.winfo_reqheight())
@@ -606,8 +630,6 @@ class Overlay:
         else:
             self.usage.previous = None
             self.usage.reset_rhythm()
-            if hasattr(self, "coach"):
-                self.coach.reset_input()
             self.usage.release()
             want_record.clear()
         self.record_status()
@@ -643,21 +665,25 @@ class Overlay:
                         self.record_failed(exc)
                 self.choices()
             elif kind == "keys_reset":
+                self.effect_mask = None
                 self.coach.reset_input()
                 if self.usage:
                     self.usage.previous = None
                 continue
             elif kind in ("keys", "keys_sample"):
                 value, stamp = value if kind == "keys" else (value, None)
+                if self.coach.rhythm.get():
+                    if kind == "keys" and self.live and self.effect_mask != value:
+                        layer = self.mask.bit_length()-1
+                        self.coach.input(self.effect_mask, value, stamp, self.model["layers"][layer][1])
+                    elif kind == "keys_sample" and value != self.effect_mask:
+                        self.coach.reset_input()
+                    self.effect_mask = value
                 if self.usage:
                     try:
                         # A matching heartbeat confirms state without creating an input edge.
                         if kind != "keys_sample" or value != self.usage.previous:
                             first = self.usage.previous is None
-                            if kind=="keys" and self.recording.get() and self.live:
-                                self.coach.input(self.usage.previous,value,stamp,self.model["layers"][self.mask.bit_length()-1][1])
-                            else:
-                                self.coach.reset_input()
                             self.usage.observe(value, self.mask.bit_length()-1,
                                                kind == "keys" and self.recording.get() and self.live, stamp, hidden=self.coach.hidden)
                             if first:
@@ -702,6 +728,7 @@ class Overlay:
                 self.inertia_toggle.configure(text="慣性" if value else "慣性（再試行中）")
                 continue
             else:
+                self.effect_mask = None
                 self.coach.reset_input()
                 if self.usage:
                     self.usage.previous = None
@@ -722,6 +749,9 @@ class Overlay:
             self.inertia.advance(time.monotonic())
         self.coach.tick()
         delay = 12 if self.inertia.stamp is not None else (20 if self.flash_until else (50 if self.live else 150))
+        if (self.coach.rhythm.get() and not self.coach.hidden and self.coach.scene_stamp is not None
+                and time.monotonic() - self.coach.scene_stamp < 0.35):
+            delay = min(delay, 32)
         self.root.after(delay, self.poll)
 
     def record_failed(self, exc):

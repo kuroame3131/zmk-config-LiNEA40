@@ -6,7 +6,7 @@ import json
 import tempfile
 import time
 import tkinter as tk
-from tkinter import ttk
+from tkinter import ttk, messagebox
 from pathlib import Path
 from key_usage import JIS_KEYS
 import os
@@ -32,12 +32,14 @@ class Coach:
             saved = {}
         saved = {k:v for k,v in saved.items()
                  if (k in ("alpha", "species", "effect") and isinstance(v,str)) or isinstance(v,bool)}
-        species = ("植物", "猫", "犬", "ペンギン")
+        species = ("植物", "塊根植物", "猫", "犬", "ペンギン")
         effects = ("波形", "ブロック崩し", "お掃除")
         self.species = tk.StringVar(value=saved.get("species") if saved.get("species") in species else species[0])
         self.effect = tk.StringVar(value=saved.get("effect") if saved.get("effect") in effects else effects[0])
         self.scene_hits = 0
         self.scene_stamp = None
+        self.pulses = deque(maxlen=24)
+        self.stage = 1
         self.recovery_since = None
         self.fade = tk.BooleanVar(value=saved.get("fade", False))
         self.rhythm = tk.BooleanVar(value=saved.get("rhythm",True))
@@ -73,19 +75,23 @@ class Coach:
             ttk.Label(options, text=label).pack(side="left")
             box = ttk.Combobox(options, textvariable=var, values=choices, width=12, state="readonly")
             box.pack(side="left", padx=4)
-            box.bind("<<ComboboxSelected>>", self.changed)
+            box.bind("<<ComboboxSelected>>", self.select_effect if var is self.effect else self.changed)
+        ttk.Button(options, text="育て直す", command=self.restart_pet,
+                   state="normal" if self.ui.usage else "disabled").pack(side="left", padx=4)
         ttk.Label(controls.master,text="透過・トリガー解除　Ctrl + Alt + F8 を約1秒長押し").pack(anchor="w")
         self.badge = ttk.Frame(footer)
         self.sprite = tk.Canvas(self.badge,width=24,height=24,bg="#191c22",highlightthickness=0)
         self.sprite.pack(side="left")
         self.caption = ttk.Label(self.badge)
         self.caption.pack(side="left")
-        self.wave = tk.Canvas(footer,width=145,height=23,bg="#191c22",highlightthickness=0)
+        self.wave = tk.Canvas(footer,width=190,height=32,bg="#191c22",highlightthickness=0)
         self.rate = ttk.Label(footer)
         self.set_pet()
 
     def reset_input(self):
         self.combo = 0
+        self.pulses.clear()
+        self.scene_stamp = None
         self.taps.clear()
         self.pending = None
         self.wave_active = True
@@ -111,21 +117,29 @@ class Coach:
                 code = parts[-1]
             elif parts and parts[0] in ("lt","mt") and not prev:
                 self.pending = (pos,stamp,parts[-1])
-        if code in ("BACKSPACE","BSPC","BSPACE"):
+        backspace = code in ("BACKSPACE","BSPC","BSPACE")
+        plain = code[3:-1] if code and code.startswith(("LS(","RS(")) and code.endswith(")") else code
+        # Draw every physical down edge, including modifiers and chords. Count
+        # printable strokes separately so that decorative hits never inflate WPM.
+        count = rising.bit_count()
+        if count or code:
+            self.strike(stamp, plain in JIS_KEYS or plain == "SPACE", backspace, count)
+
+    def strike(self, stamp, printable, backspace=False, hits=1):
+        if backspace:
             self.combo = 0
-            self.wave_active = True
-        elif code:
-            plain = code[3:-1] if code.startswith(("LS(","RS(")) and code.endswith(")") else code
-            if plain in JIS_KEYS or plain=="SPACE":
-                self.combo += 1
-                self.taps.append(stamp)
-                if self.rhythm.get() and self.effect.get() != "波形":
-                    self.scene_hits = self.scene_hits % 12 + 1
-                    self.scene_stamp = stamp
-                    self.wave_next = 0
-                while self.taps and self.taps[0]<stamp-10:
-                    self.taps.popleft()
-                self.wave_active = True
+        elif printable:
+            self.combo += 1
+            self.taps.append(stamp)
+        for _ in range(hits):
+            if self.scene_hits == 12:
+                self.stage += 1
+                self.scene_hits = 0
+            self.scene_hits += 1
+            self.scene_stamp = stamp
+            self.pulses.append(stamp)
+        self.wave_active = True
+        self.wave_next = 0
 
     def update_wave(self,now):
         if not self.rhythm.get() or self.hidden or not self.wave_active or now<self.wave_next:
@@ -136,44 +150,65 @@ class Coach:
         w = self.wave
         w.delete("all")
         if self.effect.get() == "波形":
-            points = [0,17]
-            for t in self.taps:
-                x = 143-(now-t)*36
-                if x > points[-2]+3 and x<143:
-                    points.extend((x-2,17,x,3,x+2,20))
-            points.extend((145,17))
-            w.create_line(*points,fill="#8eddec",width=2)
+            points = [0, 20]
+            for t in self.pulses:
+                x = 181 - (now-t)*98
+                if x > points[-2]+7 and x <= 181:
+                    points.extend((x-4,20,x-1,25,x,5,x+3,22,x+5,20))
+            points.extend((190,20))
+            w.create_line(*points,fill="#34566a",width=5)
+            w.create_line(*points,fill="#80efdb" if self.combo < 25 else "#ffce81",width=2)
+            if self.scene_stamp is not None and now-self.scene_stamp < 0.24:
+                radius = max(2, 7-20*(now-self.scene_stamp))
+                w.create_oval(181-radius,14-radius,181+radius,14+radius,fill="#ffe29a",outline="")
         else:
             age = now - self.scene_stamp if self.scene_stamp is not None else 1
             self.draw_scene(age)
             if 0 <= age < 0.24:
                 self.wave_next = now + 0.032
         self.rate.config(text=f"推定 {len(self.taps)*1.2:.0f} WPM　 {self.combo} COMBO"+(" !" if self.combo>=100 else ""))
-        self.wave_active = bool(self.taps)
+        if self.scene_stamp is not None:
+            age = now-self.scene_stamp
+            if age < 0.35:
+                self.wave_next = now+0.032
+            if self.effect.get() == "波形" and age < 0.45 and self.combo and self.combo % 25 == 0:
+                w.create_text(86,10,text=f"{self.combo} COMBO!",fill="#ffda88",font=("Segoe UI",10,"bold"))
+            if self.scene_hits == 12 and self.effect.get() != "波形":
+                w.create_text(94,14,text=f"STAGE {self.stage}  CLEAR!",fill="#ffda88",font=("Segoe UI",10,"bold"))
+        self.wave_active = bool(self.taps) or (self.scene_stamp is not None and now-self.scene_stamp < 2)
 
     def draw_scene(self, age):
         w = self.wave
         bricks = self.effect.get() == "ブロック崩し"
         for n in range(self.scene_hits, 12):
-            x, y = 3 + (n // 2)*22, 2 + (n % 2)*10
+            x, y = 3 + (n // 2)*30, 2 + (n % 2)*10
             if bricks:
-                w.create_rectangle(x, y, x+19, y+7, fill=("#d89478", "#edba88")[n%2], outline="")
+                w.create_rectangle(x, y, x+25, y+7, fill=("#d89478", "#edba88")[n%2], outline="")
                 w.create_line(x+1, y+1, x+17, y+1, fill="#ffe0ad")
             else:
                 for ox, oy in ((1, 3), (8, 1), (15, 5)):
                     w.create_oval(x+ox, y+oy, x+ox+3, y+oy+2, fill="#bcab91", outline="")
-        if self.scene_hits and 0 <= age < 0.24:
+        w.create_rectangle(3,27,183,30,fill="#33414d",outline="")
+        if self.scene_hits:
+            w.create_rectangle(3,27,3+15*self.scene_hits,30,fill="#f2af79" if bricks else "#82d9cd",outline="")
+        if self.scene_hits and 0 <= age < 0.32:
             n = self.scene_hits-1
-            x, y = 12+(n//2)*22, 6+(n%2)*10
-            phase = age/0.24
+            x, y = 12+(n//2)*30, 6+(n%2)*10
+            phase = age/0.32
             if bricks:
-                for vx, vy in ((-9,-7),(8,-5),(-5,4),(10,3)):
+                for vx, vy in ((-15,-9),(13,-6),(-8,7),(16,5),(2,12)):
                     px, py = x+vx*phase, y+vy*phase+5*phase*phase
                     w.create_rectangle(px, py, px+3, py+2, fill="#ffe0ad", outline="")
             else:
                 x += 14*phase-7
                 w.create_line(x, y, x+7, y-9, fill="#bd987c", width=2)
                 w.create_polygon(x,y-2,x+3,y,x+1,y+5,x-6,y+3,fill="#8eddec")
+
+    def select_effect(self, event=None):
+        self.rhythm.set(True)
+        self.scene_hits = 0
+        self.stage = 1
+        self.changed()
 
     def set_pet(self):
         if self.rhythm.get():
@@ -260,6 +295,23 @@ class Coach:
                 user.SetWindowLongW(hwnd,-20,new)
             self.style_state = state
 
+    def growth_total(self, version):
+        usage = self.ui.usage
+        hidden_ms = usage.db.execute("SELECT hidden_ms FROM growth WHERE id=1").fetchone()[0]
+        return usage.lifetime_hits(version) + hidden_ms // 1000
+
+    def restart_pet(self):
+        kind = self.species.get()
+        if not messagebox.askyesno("ペットの育成", f"{kind}を最初の段階から育て直しますか？", parent=self.root):
+            return
+        db = self.ui.usage.db
+        with db:
+            total = self.growth_total(db.execute("PRAGMA data_version").fetchone()[0])
+            db.execute("INSERT OR REPLACE INTO pet_start VALUES (?,?)", (kind, total))
+        self.next_update = 0
+        self.snapshot = None
+        self.tick()
+
     def tick(self):
         now = time.monotonic()
         self.display(now)
@@ -277,16 +329,23 @@ class Coach:
             return
         self.snapshot = snapshot
         if self.pet.get():
-            hits = usage.lifetime_hits(external_version)
-            ms,best = usage.db.execute("SELECT hidden_ms,best_ms FROM growth WHERE id=1").fetchone()
-            points = hits + ms//1000
-            level = sum(points >= threshold for threshold in (100,1000,5000))
+            total = self.growth_total(external_version)
             kind = self.species.get()
+            row = usage.db.execute("SELECT points FROM pet_start WHERE species=?", (kind,)).fetchone()
+            if row is None:
+                with usage.db:
+                    usage.db.execute("INSERT OR IGNORE INTO pet_start VALUES (?,?)", (kind, total))
+                row = usage.db.execute("SELECT points FROM pet_start WHERE species=?", (kind,)).fetchone()
+            points = max(0, total-row[0])
+            thresholds = (100,1000,5000)
+            level = sum(points >= threshold for threshold in thresholds)
             if getattr(self, "pet_state", None) != (kind, level):
                 self.draw_pet(level)
                 self.pet_state = kind, level
-            stages = ("種","芽","若葉","花") if kind == "植物" else ("赤ちゃん","こども","若者","おとな")
-            self.caption.config(text=f"{kind} · {stages[level]}　{hits:,} 打鍵 · 最長 {best//1000}秒")
+            stages = (("実生","芽吹き","肥大","古株") if kind == "塊根植物" else
+                      ("種","芽","若葉","花") if kind == "植物" else ("赤ちゃん","こども","若者","おとな"))
+            progress = f"{points:,} / {thresholds[level]:,} pt" if level < 3 else f"{points:,} pt"
+            self.caption.config(text=f"{kind} · {stages[level]}　{progress}")
         if self.fade.get():
             rows = usage.db.execute("""SELECT pos,SUM(samples-pauses) FROM rhythm
                 WHERE layout=? AND layer=? GROUP BY pos""",(usage.layout,layer))
@@ -320,6 +379,18 @@ class Coach:
         def rect(x,y,w,h,color):
             s.create_rectangle(x,y,x+w,y+h,fill=color,outline="")
         kind = self.species.get()
+        if kind == "塊根植物":
+            radius = 3 + level
+            rect(5,19,14,4,"#b67e60")
+            s.create_oval(12-radius,14-level,12+radius,20,fill="#bc9e75",outline="")
+            rect(11,9-level,2,7,"#aa916a")
+            for n in range(level+1):
+                x, y = (5 if n%2==0 else 12), 8-n*2
+                s.create_oval(x,y,x+7,y+4,fill=("#8ac689","#afdc99")[n%2],outline="")
+            if level==3:
+                rect(14,15,1,3,"#8e7558")
+                rect(10,13,1,2,"#8e7558")
+            return
         if kind != "植物":
             radius = 5 + level
             left, right = 12-radius, 12+radius

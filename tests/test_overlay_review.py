@@ -80,6 +80,51 @@ class OverlayRegression(unittest.TestCase):
                 db.db.close()
                 root.destroy()
 
+    def test_effects_without_recording_and_pet_restart(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
+            root = tk.Tk()
+            ui = app.Overlay(root)
+            try:
+                db = ui.usage.db
+                ui.live = True
+                ui.recording.set(False)
+                ui.toggle_recording()
+                ui.show_keys.set(False)
+                ui.toggle_keys()
+                self.assertTrue(app.preferences()[0])
+                for scene in ("ブロック崩し", "お掃除", "波形"):
+                    ui.coach.effect.set(scene)
+                    ui.coach.select_effect()
+                    app.events.put(("keys_sample", 0))
+                    for _ in range(12):
+                        for mask in (1, 0):
+                            app.events.put(("keys", (mask, time.monotonic())))
+                    ui.poll()
+                    self.assertEqual(ui.coach.scene_hits, 12)
+                    self.assertTrue(ui.coach.wave.find_all())
+                self.assertEqual(db.execute("SELECT count(*) FROM counts").fetchone()[0], 0)
+                db.execute("UPDATE growth SET hidden_ms=6000000")
+                ui.coach.species.set("塊根植物")
+                ui.coach.changed()
+                ui.coach.tick()
+                self.assertEqual(ui.coach.pet_state, ("塊根植物", 0))
+                db.execute("UPDATE growth SET hidden_ms=hidden_ms+5000000")
+                ui.coach.next_update = 0
+                ui.coach.tick()
+                self.assertEqual(ui.coach.pet_state, ("塊根植物", 3))
+                with patch.object(coach.messagebox, "askyesno", return_value=True):
+                    ui.coach.restart_pet()
+                self.assertEqual(ui.coach.pet_state, ("塊根植物", 0))
+                self.assertEqual(db.execute("SELECT hidden_ms FROM growth").fetchone()[0], 11000000)
+                self.assertEqual(app.ttk.Style(root).lookup("Treeview","fieldbackground"), "#282d36")
+            finally:
+                root.update_idletasks()
+                for timer in root.tk.splitlist(root.tk.call("after", "info")):
+                    root.after_cancel(timer)
+                ui.usage.release()
+                ui.usage.db.close()
+                root.destroy()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -104,11 +104,12 @@ def courses(model, short, name):
 class Trainer:
     duration = 60
 
-    def __init__(self, root, model, short, name, directory, toggle_trainer, open_stats, usage=None):
+    def __init__(self, root, model, short, name, directory, toggle_trainer, open_stats, usage=None, practice_effect=None):
         directory.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory/"trainer.sqlite3")
         self.db.execute("""CREATE TABLE IF NOT EXISTS attempts (
             layout TEXT, course TEXT, lesson INTEGER, day TEXT, elapsed REAL, units INTEGER)""")
+        self.practice_effect = practice_effect
         self.usage = usage
         self.short, self.name = short, name
         self.db.execute("""CREATE TABLE IF NOT EXISTS rounds (
@@ -453,6 +454,8 @@ class Trainer:
             self.hint(typed)
 
     def keypress(self,event):
+        if self.started is not None and self.practice_effect:
+            self.practice_effect(event)
         if self.started is None or isinstance(self.target,str):
             return
         if time.monotonic()-self.started >= self.duration:

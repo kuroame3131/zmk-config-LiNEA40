@@ -67,6 +67,8 @@ class KeyUsage:
                 layout TEXT, day TEXT, layer INTEGER, pos INTEGER, samples INTEGER,
                 pauses INTEGER, pause_ms INTEGER, PRIMARY KEY(layout,day,layer,pos)
             ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS pet_start (
+                species TEXT PRIMARY KEY, points INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS growth (
                 id INTEGER PRIMARY KEY CHECK(id=1), hidden_ms INTEGER, best_ms INTEGER);
             INSERT OR IGNORE INTO growth VALUES(1,0,0);
