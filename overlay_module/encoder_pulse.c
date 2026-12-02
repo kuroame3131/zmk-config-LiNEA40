@@ -15,7 +15,7 @@ static int encoder_press(struct zmk_behavior_binding *binding,
         if (direction == 0) {
             return 0;
         }
-        // Use the existing listener so Symbol retains its half-speed scaler.
+        // The listener applies the active layer's scroll ratio.
         return input_report_rel(DEVICE_DT_GET(DT_NODELABEL(msc)), INPUT_REL_WHEEL,
                                 direction > 0 ? 2 : -2, true, K_NO_WAIT);
     }

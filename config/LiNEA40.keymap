@@ -61,9 +61,10 @@
 };
 
 &msc_input_listener {
-    fine_scroll {
-        layers = <SYMBOL>;
-        input-processors = <&zip_wheel_scaler 1 2>;
+    input-processors = <&zip_wheel_scaler 1 2>;
+    full_scroll {
+        layers = <SYMBOL NUMBER>;
+        input-processors = <&zip_wheel_scaler 1 1>;
     };
     speed_up {
         layers = <ACTION>;
@@ -75,7 +76,7 @@
     scroller {
         layers = <SCROLL>;
         // The PMW3610 already emits wheel ticks in its native scroll mode.
-        input-processors = <&overlay_scroll>;
+        input-processors = <&zip_scroll_scaler 1 2>, <&overlay_scroll>;
     };
 };
 
