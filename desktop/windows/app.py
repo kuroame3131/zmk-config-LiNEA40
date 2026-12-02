@@ -21,6 +21,7 @@ from coach import Coach
 HERE = Path(__file__).resolve().parent
 SERVICE, STATE, LAYOUT, KEYS, MOTION = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(5)]
 events = queue.Queue()
+want_practice = threading.Event()
 want_effects = threading.Event()
 want_keys = threading.Event()
 want_keys.set()
@@ -51,7 +52,7 @@ class Preferences:
 
 
 def preferences():
-    return want_keys.is_set() or want_record.is_set() or want_effects.is_set(), want_motion.is_set()
+    return want_keys.is_set() or want_record.is_set() or want_effects.is_set() or want_practice.is_set(), want_motion.is_set()
 
 
 def ble_worker(pipe, enabled, attempt):
@@ -565,9 +566,10 @@ class Overlay:
                 self.trainer = Trainer(root, self.model, short, layer_name,
                                        Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay",
                                        self.toggle_trainer, self.open_stats, self.usage, self.practice_effect)
+            want_practice.set()
             frame = self.trainer.win
             root.update_idletasks()
-            height = max(340, self.trainer.practice.winfo_reqheight())
+            height = max(340, self.trainer.practice.winfo_reqheight(), self.trainer.scores.winfo_reqheight())
         else:
             self.stats_window = UsageWindow(root, self.usage, caption, layer_name)
             frame = self.stats_window.win
@@ -591,6 +593,7 @@ class Overlay:
             frame.focus_set()
 
     def close_panels(self):
+        want_practice.clear()
         if self.trainer:
             self.trainer.close()
             self.trainer = None
@@ -666,12 +669,16 @@ class Overlay:
                 self.choices()
             elif kind == "keys_reset":
                 self.effect_mask = None
+                if self.trainer:
+                    self.trainer.hand_mask = self.trainer.last_hand = None
                 self.coach.reset_input()
                 if self.usage:
                     self.usage.previous = None
                 continue
             elif kind in ("keys", "keys_sample"):
                 value, stamp = value if kind == "keys" else (value, None)
+                if self.trainer:
+                    self.trainer.hand_sample(value, kind == "keys" and self.live, stamp)
                 if self.coach.rhythm.get():
                     if kind == "keys" and self.live and self.effect_mask != value:
                         layer = self.mask.bit_length()-1
@@ -729,6 +736,8 @@ class Overlay:
                 continue
             else:
                 self.effect_mask = None
+                if self.trainer:
+                    self.trainer.hand_mask = self.trainer.last_hand = None
                 self.coach.reset_input()
                 if self.usage:
                     self.usage.previous = None
@@ -747,6 +756,8 @@ class Overlay:
             self.paint_keys()
         if self.live and self.inertia_on.get():
             self.inertia.advance(time.monotonic())
+        if self.live and self.recording.get() and self.usage and self.usage.previous is not None:
+            self.usage.pointer_sample(self.root.winfo_pointerxy())
         self.coach.tick()
         delay = 12 if self.inertia.stamp is not None else (20 if self.flash_until else (50 if self.live else 150))
         if (self.coach.rhythm.get() and not self.coach.hidden and self.coach.scene_stamp is not None

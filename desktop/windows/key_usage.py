@@ -63,6 +63,11 @@ class KeyUsage:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS mouse_trips (
+                layout TEXT, day TEXT, layer INTEGER, trips INTEGER,
+                PRIMARY KEY(layout,day,layer)) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS distance_settings (
+                id INTEGER PRIMARY KEY, cm INTEGER NOT NULL);
             CREATE TABLE IF NOT EXISTS rhythm (
                 layout TEXT, day TEXT, layer INTEGER, pos INTEGER, samples INTEGER,
                 pauses INTEGER, pause_ms INTEGER, PRIMARY KEY(layout,day,layer,pos)
@@ -97,6 +102,8 @@ class KeyUsage:
         self.lock = None
 
     def reset_rhythm(self):
+        self.hand_state = None
+        self.cursor = None
         self.last_tap = None
         self.blind_since = None
 
@@ -130,9 +137,18 @@ class KeyUsage:
         self.layout = self.register_layout(model)
         self.model = model
         self.candidate = self.deleting = None
+        xs = [x+w/2 for w,h,x,y in model["positions"]]
+        self.right_mask = sum(1 << i for i,x in enumerate(xs) if x > (min(xs)+max(xs))/2)
         self.size = len(model["positions"])
         self.layers = len(model["layers"])
         self.previous = None
+
+    def pointer_sample(self, xy):
+        # Only keep a baseline in memory. Four pixels reject cursor jitter.
+        if self.cursor is None or math.dist(self.cursor, xy) >= 4:
+            if self.cursor is not None and self.hand_state == "keyboard":
+                self.hand_state = "pointer"
+            self.cursor = xy
 
     def practice_errors(self, layout, pairs):
         with self.db:
@@ -202,6 +218,22 @@ class KeyUsage:
             rows.append((self.layout, day, layer, bit.bit_length()-1))
             rising ^= bit
         with self.db:
+            mouse = False
+            typing = False
+            for _, _, _, pos in rows:
+                binding = self.model["layers"][layer][1][pos]
+                if binding == "trans":
+                    binding = self.model["layers"][0][1][pos]
+                mouse |= binding.startswith("mkp ")
+                typing |= bool(self.right_mask & (1 << pos)) and binding.startswith(("kp ", "lt ", "mt "))
+            if mouse and self.hand_state == "keyboard":
+                self.hand_state = "pointer"
+            elif typing:
+                if self.hand_state == "pointer":
+                    self.db.execute("""INSERT INTO mouse_trips VALUES (?,?,?,1)
+                        ON CONFLICT(layout,day,layer) DO UPDATE SET trips=trips+1""",
+                        (self.layout, day, layer))
+                self.hand_state = "keyboard"
             if single and 0 < gap <= 3000:
                 pause = int(gap >= 800)
                 self.db.execute("""INSERT INTO rhythm VALUES (?,?,?,?,1,?,?)
@@ -245,6 +277,15 @@ class UsageWindow:
                             command=self.draw).pack(side="left", padx=(0,8))
         self.baseline = ttk.Combobox(self.win, state="readonly", width=23)
         self.baseline.bind("<<ComboboxSelected>>", lambda _: self.draw())
+        self.mouse_options = ttk.Frame(self.win)
+        ttk.Label(self.mouse_options,text="右手ホーム → 外付けマウス中心（片道）").pack(side="left")
+        self.mouse_cm = ttk.Combobox(self.mouse_options,state="readonly",width=5,
+                                     values=tuple(range(5, 81)))
+        setting = usage.db.execute("SELECT cm FROM distance_settings WHERE id=1").fetchone()
+        self.mouse_cm.set(setting[0] if setting else 25)
+        self.mouse_cm.pack(side="left")
+        ttk.Label(self.mouse_options,text=" cm").pack(side="left")
+        self.mouse_cm.bind("<<ComboboxSelected>>",self.save_distance)
         self.selectors = []
         for label, width in (("配列", 21), ("レイヤー", 16), ("期間", 11)):
             ttk.Label(bar, text=label).pack(side="left")
@@ -264,6 +305,12 @@ class UsageWindow:
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.refresh()
+
+    def save_distance(self, event=None):
+        with self.usage.db:
+            self.usage.db.execute("INSERT OR REPLACE INTO distance_settings VALUES (1,?)",
+                                  (int(self.mouse_cm.get()),))
+        self.draw()
 
     def refresh(self):
         # total_changes covers this connection; data_version covers other writers.
@@ -301,6 +348,10 @@ class UsageWindow:
         self.draw()
 
     def draw(self):
+        if self.view.get() == "移動距離":
+            self.mouse_options.pack(before=self.canvas,anchor="w",padx=6)
+        else:
+            self.mouse_options.pack_forget()
         compare = self.view.get() == "変更前後"
         if compare:
             self.baseline.pack(before=self.canvas,anchor="w",padx=6)
@@ -321,10 +372,14 @@ class UsageWindow:
                 WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY layer,pos""",
                 (self.ids[self.layout.current()],since,layer,layer))
             hits,linea,jis = jis_distance(model,counts)
-            if max(linea,jis)>0:
-                self.bars([("LiNEA40",linea,f"{linea:.2f} m"),("JIS 109",jis,f"{jis:.2f} m")],False)
-            diff = jis-linea
-            self.summary.configure(text=f"対象 {hits:,} 打鍵　｜　ホームから片道・19.05 mm/U　｜　JIS比 {abs(diff):.2f} m "+("短い" if diff>=0 else "長い"))
+            trips = self.usage.db.execute("""SELECT COALESCE(SUM(trips),0) FROM mouse_trips
+                WHERE layout=? AND day>=? AND (?<0 OR layer=?)""",
+                (self.ids[self.layout.current()],since,layer,layer)).fetchone()[0]
+            travel = 2 * trips * int(self.mouse_cm.get()) / 100
+            self.bars([("LiNEA40 · 指",linea,f"{linea:.2f} m"),("JIS 109 · 指",jis,f"{jis:.2f} m"),
+                       ("外付けマウス · 右手往復",travel,f"{trips:,} 往復　{travel:.2f} m"),
+                       ("JIS ＋ 外付けマウス",jis+travel,f"{jis+travel:.2f} m")],False)
+            self.summary.configure(text=f"対象 {hits:,} 打鍵 ｜ 右手打鍵 → ポインター移動・クリック → 右手打鍵を1往復と推定（復帰レイヤー別）")
             return
         if self.view.get() == "迷い時間":
             days = (1,7,0)[self.period.current()]
@@ -453,12 +508,25 @@ class UsageWindow:
         left = min(230, w*0.28)
         right = w-min(200, w*0.3)
         zero = (left+right)/2 if diverging else left
-        scale = (right-zero)/max(abs(value) for _,value,_ in rows)
+        scale = (right-zero)/(max(abs(value) for _,value,_ in rows) or 1)
         step = max(1, min(29, (h-8)/len(rows)))
         c.create_line(zero, 4, zero, 4+step*len(rows), fill="#819795")
         for n,(label,value,detail) in enumerate(rows):
             y = 4+(n+0.5)*step
-            c.create_text(9,y,text=label,anchor="w",fill="#edf6f4")
+            if self.view.get() == "移動距離":
+                c.create_text(9,y,text=label,anchor="w",fill="#edf6f4")
+            else:
+                cursor = 8
+                for idx, key in enumerate(label.split(" → ")):
+                    if idx:
+                        arrow = c.create_text(cursor,y,text=" → ",anchor="w",fill="#9babb8")
+                        cursor = c.bbox(arrow)[2]
+                    item = c.create_text(cursor+6,y-1,text=key,anchor="w",fill="#f3f6f8")
+                    box = c.bbox(item)
+                    cap = c.create_rectangle(cursor,box[1]-1,box[2]+5,box[3]+1,
+                                             fill="#343e4c",outline="#728499")
+                    c.tag_lower(cap,item)
+                    cursor = box[2]+7
             x = zero + value*scale
             c.create_rectangle(min(zero,x),y-step*.25,max(zero,x),y+step*.25,
                                fill="#e3a365" if value<0 else "#73c7b7",outline="")

@@ -126,5 +126,53 @@ class OverlayRegression(unittest.TestCase):
                 root.destroy()
 
 
+class PracticeDistance(unittest.TestCase):
+    def test_pointer_round_trip_and_training(self):
+        with tempfile.TemporaryDirectory() as directory, patch.dict(os.environ, LOCALAPPDATA=directory):
+            root = tk.Tk()
+            ui = app.Overlay(root)
+            try:
+                usage = ui.usage
+                usage.select_layout(ui.model)
+                for mask in (0, 1<<7, 0):
+                    usage.observe(mask,0,True)
+                usage.pointer_sample((10,10))
+                usage.pointer_sample((40,10))
+                usage.observe(1,0,True)
+                usage.observe(0,0,True)
+                usage.observe(1<<8,0,True)
+                self.assertEqual(usage.db.execute("SELECT sum(trips) FROM mouse_trips").fetchone(),(1,))
+                ui.toggle_trainer()
+                t = ui.trainer
+                self.assertTrue(t.catalog["記号・数字レイヤー道場"])
+                self.assertTrue(t.catalog["親指タップとMod-Tap"])
+                t.start()
+                now = time.monotonic()
+                for i,mask in enumerate((0,1,0,1<<7,0,1)):
+                    t.hand_sample(mask,True,now+i*.1)
+                self.assertEqual((t.left_hits,t.right_hits,t.alternations,t.transitions),(2,1,2,2))
+                t.target = "test"
+                t.entry.insert("1.0","tx")
+                t.edited()
+                t.end_round()
+                self.assertTrue(t.trend_rows)
+                self.assertEqual(t.weak_exercises()[0][0],"苦手な連続入力「te」")
+                ui.open_stats()
+                s = ui.stats_window
+                s.view.set("移動距離")
+                s.mouse_cm.set(30)
+                s.save_distance()
+                root.update_idletasks()
+                self.assertTrue(any("0.60 m" in s.canvas.itemcget(item,"text") for item in s.canvas.find_all()
+                                    if s.canvas.type(item)=="text"))
+            finally:
+                ui.close_panels()
+                ui.usage.release()
+                ui.usage.db.close()
+                root.update_idletasks()
+                for timer in root.tk.splitlist(root.tk.call("after","info")):
+                    root.after_cancel(timer)
+                root.destroy()
+
 if __name__ == "__main__":
     unittest.main()

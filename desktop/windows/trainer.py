@@ -18,6 +18,15 @@ def tap(binding):
     return ""
 
 
+WEAK = "弱点バイグラム"
+TEXT_MODES = {
+    "英文": [("短い英文", s) for s in ("Keep the notes close.", "Read the next line.", "Find the missing link.", "Start small and test often.")],
+    "日本語ローマ字": [("IMEオフでローマ字入力", s) for s in ("kougi no youten", "kyou no manabi", "tsugi no kadai", "gijiroku wo nokosu")],
+    "日常メッセージ": [("日本語IMEで入力", s) for s in ("確認しました。", "あとで共有します。", "明日もよろしくお願いします。", "お時間ありがとうございます。")],
+    "プログラミング記号": [("コードの区切り", s) for s in ("items[i] = {0};", "if (x >= 0) {", "args => args[0]", "user_id -= 1;")],
+}
+
+
 def courses(model, short, name):
     layers, positions = model["layers"], model["positions"]
     base = layers[0][1]
@@ -98,6 +107,33 @@ def courses(model, short, name):
         for plain, shifted in ((",", "<"),(".", ">")):
             if plain in routes:
                 routes.setdefault(shifted, "Shiftを保持 ＋ "+routes[plain])
+    practice.update(TEXT_MODES)
+    practice["記号・数字レイヤー道場"] = []
+    for title, keys in (("括弧と演算子","{}[]()=>-_"), ("数字の往復","01234567899876543210"),
+                        ("数字と記号を交互に","[0](1){2}=3-4_5>6")):
+        target = "".join(c for c in keys if c in routes)
+        if target:
+            practice["記号・数字レイヤー道場"].append((title,target))
+    home = basic[0][1].split()[0] if basic else ""
+    actions = []
+    if " " in routes:
+        actions.append(("親指で空白", "SPACE"))
+    if "\n" in routes:
+        actions.append(("親指で改行", "RETURN"))
+    if any(tap(b) in ("BACKSPACE","BSPC","BSPACE") for b in base):
+        actions.append(("親指で一字削除", "BACKSPACE"))
+    control = next((i for i,b in enumerate(base) if b.startswith(("mt LCTRL ", "mt RCTRL "))),None)
+    if control is not None:
+        actions.append((position(control)+"を保持して F", "Ctrl+F"))
+    practice["ホーム段と親指"] = [("ホーム段・親指Space・Enter", home+" "+home+"\n"+home)] if home else []
+    if actions:
+        practice["親指タップとMod-Tap"] = [("空白・改行・削除・ショートカット",actions)]
+    for layer,(title,keys) in enumerate(layers):
+        if layer in holds:
+            char = next((c for c,path in routes.items() if len(c)==1 and c.isascii() and not c.isspace() and f"→ {name(title)} →" in path),None)
+            if char and home:
+                practice["ホーム段と親指"].append((f"親指で{name(title)}に切替",home[0]+char+home[-1]+char))
+    practice[WEAK] = [("まずは基礎の組み合わせ", "as sk ka")]
     return {k:v for k,v in practice.items() if v}, routes
 
 
@@ -115,6 +151,8 @@ class Trainer:
         self.db.execute("""CREATE TABLE IF NOT EXISTS rounds (
             layout TEXT, course TEXT, day TEXT, seconds INTEGER, score INTEGER,
             units INTEGER, mistakes INTEGER, inputs INTEGER, lessons INTEGER)""")
+        self.db.execute("""CREATE TABLE IF NOT EXISTS bigram_misses (
+            layout TEXT, pair TEXT, hits INTEGER, PRIMARY KEY(layout,pair))""")
         self.timer = None
         self.started = None
         self.toggle_trainer = toggle_trainer
@@ -128,7 +166,7 @@ class Trainer:
         self.note_course = None
         self.course = ttk.Combobox(top, state="readonly", width=42)
         self.course.pack(side="left")
-        self.note_button = ttk.Button(top,text="講義ノートを開く…",command=self.open_note)
+        self.note_button = ttk.Button(top,text="練習素材を開く…",command=self.open_note)
         self.note_button.pack(side="left",padx=6)
         self.clock = ttk.Label(top,text="60 秒")
         self.clock.pack(side="right")
@@ -190,6 +228,9 @@ class Trainer:
             ttk.Label(panel, text=title).pack(anchor="w")
         self.past = table(history, ("日付", "回数", "最高点"), (100, 45, 65), 3)
         self.error_table = table(errors, ("課題", "入力", "回数"), (65, 65, 45), 3)
+        self.trend = tk.Canvas(self.scores,height=62,bg="#20252e",highlightthickness=0)
+        self.trend.pack(fill="x",pady=2)
+        self.trend.bind("<Configure>",lambda e:self.draw_trend())
         actions = ttk.Frame(self.scores)
         actions.pack(anchor="w", pady=4)
         ttk.Button(actions,text="もう一度（60秒）",command=self.start).pack(side="left")
@@ -235,8 +276,8 @@ class Trainer:
         return "break"
 
     def open_note(self):
-        selected = filedialog.askopenfilename(parent=self.win,title="練習に使う講義ノート",
-                                               filetypes=[("Markdown","*.md")])
+        selected = filedialog.askopenfilename(parent=self.win,title="練習する文章・コードを選択",
+                                               filetypes=[("文章・コード","*.md *.txt *.py *.c *.h *.cpp *.cs *.js *.ts *.html *.json *.csv"),("すべてのファイル","*.*")])
         if not selected:
             return
         try:
@@ -245,7 +286,7 @@ class Trainer:
             messagebox.showerror("講義ノート",str(exc),parent=self.win)
             return
         lines = text.splitlines()
-        if lines and lines[0].strip()=="---":
+        if Path(selected).suffix.lower()==".md" and lines and lines[0].strip()=="---":
             end = next((i for i,s in enumerate(lines[1:],1) if s.strip() in ("---","...")),None)
             if end is not None:
                 lines = lines[end+1:]
@@ -259,7 +300,7 @@ class Trainer:
             return
         if self.note_course:
             self.catalog.pop(self.note_course[0],None)
-        key = "講義ノート · "+Path(selected).stem
+        key = "素材 · "+Path(selected).stem
         self.note_id = "note-"+hashlib.sha256(text.encode()).hexdigest()
         self.note_course = (key,exercises)
         self.catalog[key] = exercises
@@ -284,6 +325,10 @@ class Trainer:
         if key == self.layout_id:
             return
         self.layout_id = key
+        xs = [x+w/2 for w,h,x,y in model['positions']]
+        self.right_bits = sum(1<<i for i,x in enumerate(xs) if x > (min(xs)+max(xs))/2)
+        self.valid_bits = (1<<len(xs))-1
+        self.hand_mask = None
         self.usage_layout = self.usage.register_layout(model) if self.usage else None
         self.catalog,self.routes = courses(model,self.short,self.name)
         if self.note_course:
@@ -292,6 +337,46 @@ class Trainer:
         self.course["values"] = list(self.catalog)
         self.course.set(current if current in self.catalog else next(iter(self.catalog)))
         self.select()
+
+    def weak_exercises(self):
+        ranked = [row[0] for row in self.db.execute("""SELECT pair FROM bigram_misses
+            WHERE layout=? ORDER BY hits DESC,pair LIMIT 8""",(self.layout_id,))]
+        if not ranked:
+            return [("まだ記録がありません · 基礎練習","as sk ka")]
+        corpus = [s for course,items in self.catalog.items() if course != WEAK
+                  for _,s in items if isinstance(s,str)]
+        result = []
+        for pair in ranked:
+            example = next((s for s in corpus if pair in s),None)
+            if example:
+                i = example.index(pair)
+                phrase = example[max(0,i-12):i+14].strip()
+            else:
+                phrase = pair+" "+pair
+            result.append((f"苦手な連続入力「{pair}」",pair+" "+phrase+" "+pair))
+        return result
+
+    def hand_sample(self, mask, event, stamp=None):
+        prev, self.hand_mask = self.hand_mask, mask
+        if self.started is None or prev is None or not event:
+            if prev != mask:
+                self.last_hand = None
+            return
+        rising = mask & ~prev & self.valid_bits
+        left = (rising & ~self.right_bits).bit_count()
+        right = (rising & self.right_bits).bit_count()
+        self.left_hits += left
+        self.right_hits += right
+        if not rising:
+            return
+        if left+right != 1:
+            self.last_hand = None
+            return
+        if self.last_hand is not None and stamp is not None and 0 <= stamp-self.hand_time <= 2:
+            self.transitions += 1
+            self.alternations += right != self.last_hand
+        self.hand_time = stamp if stamp is not None else time.monotonic()
+        self.last_hand = right
 
     def select(self):
         self.stop_clock()
@@ -302,6 +387,8 @@ class Trainer:
         for widget in (self.skip,self.note_button,self.start_button):
             widget.config(state="normal")
         self.clock.config(text=f"{self.duration} 秒")
+        if self.course.get() == WEAK:
+            self.catalog[WEAK] = self.weak_exercises()
         last = self.db.execute("SELECT lesson FROM attempts WHERE layout=? AND course=? ORDER BY rowid DESC LIMIT 1",
                                (self.layout_id,self.course_id())).fetchone()
         self.index = (last[0]+1 if last else 0) % len(self.catalog[self.course.get()])
@@ -370,6 +457,8 @@ class Trainer:
         self.started = time.monotonic()
         self.lesson_start = self.started
         self.round_errors = Counter()
+        self.last_hand = None
+        self.left_hits = self.right_hits = self.transitions = self.alternations = 0
         self.units = self.mistakes = self.inputs = self.completed = 0
         self.prepare()
         for widget in (self.course,self.skip,self.note_button,self.start_button):
@@ -430,10 +519,20 @@ class Trainer:
         self.inputs += end-left
         display = {" ": "Space", "\n": "Enter", "\t": "Tab", "": "末尾"}
         pairs = Counter()
+        missed = Counter()
         for i in range(left,end):
             expected = self.target[i:i+1]
             if expected != typed[i]:
+                if 0 < i < len(self.target):
+                    pair = self.target[i-1:i+1]
+                    if pair.isprintable():
+                        missed[pair] += 1
                 pairs[display.get(expected,expected), display.get(typed[i],typed[i])] += 1
+        if missed:
+            with self.db:
+                self.db.executemany("""INSERT INTO bigram_misses VALUES (?,?,?)
+                    ON CONFLICT(layout,pair) DO UPDATE SET hits=hits+excluded.hits""",
+                    [(self.layout_id,pair,n) for pair,n in missed.items()])
         self.mistakes += sum(pairs.values())
         self.record_errors(pairs)
         self.previous_text = typed
@@ -493,6 +592,31 @@ class Trainer:
         self.lesson_start = now
         self.next()
 
+    def draw_trend(self):
+        rows = getattr(self, "trend_rows", [])
+        c = self.trend
+        c.delete("all")
+        if not rows:
+            return
+        w = max(240,c.winfo_width())
+        for idx,(name,color) in enumerate(((self.speed_unit,"#8eddec"),("正確率 %","#f7bc7e"))):
+            data = [row[idx+1] or 0 for row in rows]
+            lo,hi = 0,max(1,max(data)) if idx==0 else 100
+            x = idx*w/2
+            c.create_text(x+6,1,anchor="nw",text=f"{name}　{data[-1]:.1f}",fill=color)
+            points = []
+            for i,value in enumerate(data):
+                px = x+9+i*(w/2-23)/max(1,len(rows)-1)
+                py = 42-21*(value-lo)/(hi-lo)
+                points.extend((px,py))
+            if len(points)>2:
+                c.create_line(*points,fill=color,width=2)
+            for px,py in zip(points[::2],points[1::2]):
+                c.create_oval(px-2,py-2,px+2,py+2,fill=color,outline="")
+            c.create_text(x+6,60,anchor="sw",text=rows[0][0],fill="#aab7c2")
+            if len(rows)>1:
+                c.create_text(x+w/2-6,60,anchor="se",text=rows[-1][0],fill="#aab7c2")
+
     def end_round(self):
         if self.started is None:
             return
@@ -518,7 +642,14 @@ class Trainer:
             view.delete(*view.get_children())
         self.metrics.insert("", "end", values=(f"{units} {unit}", f"{units*60/self.duration:.1f} {unit}/分",
                                                f"{accuracy:.1%}", self.mistakes, self.completed))
-        self.comparison.config(text=(f"過去 {prior[0]} 回　最高 {prior[1]:,} 点　平均 {prior[2]:,.0f} 点"
+        alternate = f"{self.alternations/self.transitions:.0%}" if self.transitions else "—"
+        hands = f"左 {self.left_hits}・右 {self.right_hits} 打　交互率 {alternate}" if self.left_hits+self.right_hits else "左右計測なし（実機通知が必要）"
+        self.speed_unit = "WPM（5字換算）" if unit=="字" else "操作/分"
+        self.trend_rows = list(reversed(self.db.execute("""SELECT day,60.0*sum(units)/sum(seconds)/?,
+            100.0*(sum(inputs)-sum(mistakes))/nullif(sum(inputs),0) FROM rounds WHERE layout=? AND course=?
+            AND seconds=? GROUP BY day ORDER BY day DESC LIMIT 14""",(5 if unit=="字" else 1,*key)).fetchall()))
+        self.draw_trend()
+        self.comparison.config(text=hands+"　｜　"+(f"過去 {prior[0]} 回　最高 {prior[1]:,} 点　平均 {prior[2]:,.0f} 点"
                                      if prior[0] else "この条件で初めての記録です"))
         for day, count, best in self.db.execute("""SELECT day,count(*),max(score) FROM rounds
                 WHERE layout=? AND course=? AND seconds=? GROUP BY day ORDER BY day DESC LIMIT 3""",key):
