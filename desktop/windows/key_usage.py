@@ -2,6 +2,7 @@ import hashlib
 import json
 import msvcrt
 import sqlite3
+import time
 import tkinter as tk
 from datetime import date, timedelta
 from tkinter import ttk
@@ -17,6 +18,14 @@ class KeyUsage:
             CREATE TABLE IF NOT EXISTS layouts (
                 id TEXT PRIMARY KEY, model TEXT NOT NULL
             );
+            CREATE TABLE IF NOT EXISTS practice_errors (
+                layout TEXT, day TEXT, expected TEXT, actual TEXT, hits INTEGER NOT NULL,
+                PRIMARY KEY(layout, day, expected, actual)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS corrections (
+                layout TEXT, day TEXT, layer INTEGER, pos INTEGER, hits INTEGER NOT NULL,
+                PRIMARY KEY(layout, day, layer, pos)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS counts (
                 layout TEXT, day TEXT, layer INTEGER, pos INTEGER, hits INTEGER NOT NULL,
                 PRIMARY KEY(layout, day, layer, pos)
@@ -44,21 +53,68 @@ class KeyUsage:
             self.lock.close()
             self.lock = None
 
-    def select_layout(self, model):
+    def register_layout(self, model):
         layout = {k: model[k] for k in ("layers", "positions", "combos", "encoders") if k in model}
         encoded = json.dumps(layout, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
         key = hashlib.sha256(encoded.encode()).hexdigest()
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO layouts VALUES (?,?)", (key, encoded))
-        self.layout = key
+        return key
+
+    def select_layout(self, model):
+        self.layout = self.register_layout(model)
+        self.model = model
+        self.candidate = self.deleting = None
         self.size = len(model["positions"])
         self.layers = len(model["layers"])
         self.previous = None
 
-    def observe(self, mask, layer, record):
+    def practice_errors(self, layout, pairs):
+        with self.db:
+            self.db.executemany("""INSERT INTO practice_errors VALUES (?,?,?,?,?)
+                ON CONFLICT(layout,day,expected,actual) DO UPDATE SET hits=hits+excluded.hits""",
+                [(layout, date.today().isoformat(), expected, actual, n)
+                 for (expected, actual), n in pairs.items()])
+
+    def correction(self, prev, mask, layer, stamp):
+        # Consider only isolated taps. A second held key could be a combo or a modifier.
+        if self.deleting:
+            pos, start, source = self.deleting
+            self.deleting = None
+            if prev == 1 << pos and mask == 0 and layer == source[0] and 0 <= stamp-start < 0.175:
+                return source[:2]
+        rising = mask & ~prev
+        if not rising:
+            return
+        last, self.candidate = self.candidate, None
+        if prev or rising & (rising-1):
+            return
+        pos = rising.bit_length()-1
+        if pos >= self.size:
+            return
+        binding = self.model["layers"][layer][1][pos].split()
+        if not binding:
+            return
+        key = binding[-1]
+        if key in ("BACKSPACE", "BSPC", "BSPACE") and binding[0] in ("kp","lt","mt"):
+            if last and last[0] == layer and 0 <= stamp-last[2] <= 0.8:
+                self.deleting = (pos, stamp, last)
+        elif binding[0] == "kp" and (len(key) == 1 or key in
+                ("SPACE","COMMA","DOT","SEMI","SLASH","MINUS","EQUAL","SQT","LBKT","RBKT","BSLH","GRAVE")
+                or (len(key)==2 and key[0]=="N" and key[1].isdigit())):
+            self.candidate = (layer, pos, stamp)
+
+    def observe(self, mask, layer, record, stamp=None):
         prev, self.previous = self.previous, mask
         if not record or prev is None or self.layout is None or not 0 <= layer < self.layers:
+            self.candidate = self.deleting = None
             return
+        corrected = self.correction(prev, mask, layer, time.monotonic() if stamp is None else stamp)
+        if corrected:
+            with self.db:
+                self.db.execute("""INSERT INTO corrections VALUES (?,?,?,?,1)
+                    ON CONFLICT(layout,day,layer,pos) DO UPDATE SET hits=hits+1""",
+                    (self.layout,date.today().isoformat(),*corrected))
         rising = mask & ~prev & ((1 << self.size) - 1)
         if not rising:
             return
@@ -89,7 +145,7 @@ class UsageWindow:
         views = ttk.Frame(self.win, padding=(6, 0))
         views.pack(fill="x")
         self.view = tk.StringVar(value="ヒートマップ")
-        for title in ("ヒートマップ", "変更前後", "レイヤー別上位"):
+        for title in ("ヒートマップ", "変更前後", "レイヤー別上位", "練習ミス", "修正候補"):
             ttk.Radiobutton(views, text=title, variable=self.view, value=title,
                             command=self.draw).pack(side="left", padx=(0,8))
         self.baseline = ttk.Combobox(views, state="readonly", width=23)
@@ -154,6 +210,28 @@ class UsageWindow:
             return
         model = self.model
         layer = self.layer.current()-1
+        practice = self.view.get() == "練習ミス"
+        self.layer.configure(state="disabled" if practice else "readonly")
+        if practice or self.view.get() == "修正候補":
+            days = (1,7,0)[self.period.current()]
+            since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
+            key = self.ids[self.layout.current()]
+            if practice:
+                pairs = self.usage.db.execute("""SELECT expected,actual,SUM(hits) AS n FROM practice_errors
+                    WHERE layout=? AND day>=? GROUP BY expected,actual ORDER BY n DESC,expected,actual LIMIT 8""",
+                    (key,since))
+                rows = [(f"{expected} → {actual}", n, f"{n:,} 回") for expected,actual,n in pairs]
+                note = "全レイヤーの練習課題　お手本 → 実際の入力（上位8組）"
+            else:
+                positions = self.usage.db.execute("""SELECT pos,SUM(hits) AS n FROM corrections
+                    WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY pos ORDER BY n DESC,pos LIMIT 8""",
+                    (key,since,layer,layer))
+                rows = [(f"#{i+1}  {self.key_label(model,layer,i)}", n, f"{n:,} 回") for i,n in positions]
+                note = "推定　単独打鍵後0.8秒以内にBackspaceを短く押した回数"
+            if rows:
+                self.bars(rows, False)
+            self.summary.configure(text=note if rows else note+"　｜　該当記録なし")
+            return
         totals = self.usage.totals(self.ids[self.layout.current()], layer, (1,7,0)[self.period.current()])
         if compare:
             self.draw_change(model, layer, totals)

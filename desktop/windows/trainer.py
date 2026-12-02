@@ -1,4 +1,5 @@
 """Focused typing practice using the layout advertised by LiNEA40."""
+from collections import Counter
 import hashlib
 import math
 import json
@@ -103,11 +104,12 @@ def courses(model, short, name):
 class Trainer:
     duration = 60
 
-    def __init__(self, root, model, short, name, directory, toggle_trainer, open_stats):
+    def __init__(self, root, model, short, name, directory, toggle_trainer, open_stats, usage=None):
         directory.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory/"trainer.sqlite3")
         self.db.execute("""CREATE TABLE IF NOT EXISTS attempts (
             layout TEXT, course TEXT, lesson INTEGER, day TEXT, elapsed REAL, units INTEGER)""")
+        self.usage = usage
         self.short, self.name = short, name
         self.db.execute("""CREATE TABLE IF NOT EXISTS rounds (
             layout TEXT, course TEXT, day TEXT, seconds INTEGER, score INTEGER,
@@ -135,6 +137,8 @@ class Trainer:
         self.prompt = tk.Text(frame, height=3, wrap="word", font=("Yu Gothic UI",12),
                               bg="#203336", fg="#edfaf6", padx=8,pady=6, state="disabled")
         self.prompt.pack(fill="both",expand=True)
+        self.prompt.bind("<Configure>", self.follow_target)
+        self.prompt.bind("<Map>", self.follow_target)
         self.prompt.tag_configure("done", foreground="#80bcb0")
         self.prompt.tag_configure("error", foreground="#ffffff",background="#aa373d",underline=True)
         self.preview = ttk.Label(frame, foreground="#63777a",wraplength=720,padding=(0,4))
@@ -260,6 +264,7 @@ class Trainer:
         if key == self.layout_id:
             return
         self.layout_id = key
+        self.usage_layout = self.usage.register_layout(model) if self.usage else None
         self.catalog,self.routes = courses(model,self.short,self.name)
         if self.note_course:
             self.catalog[self.note_course[0]] = self.note_course[1]
@@ -315,6 +320,20 @@ class Trainer:
             f"{'▶' if i==self.step else '　'} {action}　{chord}" for i,(action,chord) in enumerate(self.target))
         self.prompt.insert("1.0",content)
         self.prompt.config(state="disabled")
+        self.follow_target()
+
+    def follow_target(self, event=None):
+        if hasattr(self, "target"):
+            index = (f"{self.step+1}.0" if isinstance(self.target,list)
+                     else f"1.0+{self.prefix}c")
+            self.prompt.see(index)
+
+    def record_errors(self, pairs):
+        if not pairs:
+            return
+        self.round_errors.update(pairs)
+        if self.usage:
+            self.usage.practice_errors(self.usage_layout, pairs)
 
     def show_history(self):
         rows = self.db.execute("""SELECT day,count(*),sum(units),sum(elapsed) FROM attempts
@@ -328,6 +347,7 @@ class Trainer:
             self.select()
         self.started = time.monotonic()
         self.lesson_start = self.started
+        self.round_errors = Counter()
         self.units = self.mistakes = self.inputs = self.completed = 0
         self.prepare()
         for widget in (self.course,self.skip,self.note_button,self.start_button):
@@ -386,7 +406,14 @@ class Trainer:
             end -= 1
             old_end -= 1
         self.inputs += end-left
-        self.mistakes += sum(self.target[i:i+1]!=typed[i] for i in range(left,end))
+        display = {" ": "Space", "\n": "Enter", "\t": "Tab", "": "末尾"}
+        pairs = Counter()
+        for i in range(left,end):
+            expected = self.target[i:i+1]
+            if expected != typed[i]:
+                pairs[display.get(expected,expected), display.get(typed[i],typed[i])] += 1
+        self.mistakes += sum(pairs.values())
+        self.record_errors(pairs)
         self.previous_text = typed
         self.prefix = next((i for i,(a,b) in enumerate(zip(typed,self.target)) if a!=b),
                            min(len(typed),len(self.target)))
@@ -398,6 +425,7 @@ class Trainer:
             start = f"1.0+{self.prefix}c"
             self.entry.tag_add("error",start,start+"+1c")
             self.prompt.tag_add("error",start,start+"+1c")
+        self.follow_target()
         if typed == self.target:
             self.finish()
         else:
@@ -423,6 +451,8 @@ class Trainer:
                 self.hint("")
         else:
             self.mistakes += 1
+            actual = ("Alt+" if event.state & 0x20008 else "") + chord
+            self.record_errors(Counter({(self.target[self.step][1], actual): 1}))
             self.prompt.tag_add("error",f"{self.step+1}.0",f"{self.step+1}.end")
             self.tip.config(text="次の操作は "+self.target[self.step][1])
         return "break"
@@ -464,6 +494,8 @@ class Trainer:
                             f"正しく進んだ量　{units} {unit}　　速度　{units*60/self.duration:.1f} {unit}/分\n"
                             f"正確率　{accuracy:.1%}　　ミス　{self.mistakes}　　完了課題　{self.completed}\n"
                             "スコア ＝ 正しく進んだ量 × 100 × 正確率")
+        common = "　".join(f"{a}→{b} ({n})" for (a,b),n in self.round_errors.most_common(3))
+        self.metrics.configure(text=self.metrics.cget("text")+"\n今回の練習ミス　"+(common or "なし"))
         comparison = (f"過去最高　{prior[1]:,} 点　　過去平均　{prior[2]:,.0f} 点（{prior[0]} 回）"
                       if prior[0] else "この条件で初めての記録です")
         daily = self.db.execute("""SELECT day,count(*),max(score) FROM rounds

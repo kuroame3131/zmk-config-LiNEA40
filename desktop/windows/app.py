@@ -243,7 +243,7 @@ async def follow(attempt=0, get_preferences=preferences):
                     value = bytes(args.characteristic_value)
                     if len(value) == 8:
                         seq[0] += 1
-                        events.put(("keys", int.from_bytes(value, "little")))
+                        events.put(("keys", (int.from_bytes(value, "little"), time.monotonic())))
 
             events.put(("key_status", "対応" if keys is not None else "右手FW更新"))
             next_read = 0
@@ -485,7 +485,7 @@ class Overlay:
             if self.trainer is None:
                 self.trainer = Trainer(root, self.model, short, layer_name,
                                        Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay",
-                                       self.toggle_trainer, self.open_stats)
+                                       self.toggle_trainer, self.open_stats, self.usage)
             frame = self.trainer.win
             root.update_idletasks()
             height = max(340, self.trainer.practice.winfo_reqheight())
@@ -585,11 +585,12 @@ class Overlay:
                     self.usage.previous = None
                 continue
             elif kind in ("keys", "keys_sample"):
+                value, stamp = value if kind == "keys" else (value, None)
                 if self.usage:
                     try:
                         first = self.usage.previous is None
                         self.usage.observe(value, self.mask.bit_length()-1,
-                                           kind == "keys" and self.recording.get() and self.live)
+                                           kind == "keys" and self.recording.get() and self.live, stamp)
                         if first:
                             self.record_status()
                     except sqlite3.Error as exc:
