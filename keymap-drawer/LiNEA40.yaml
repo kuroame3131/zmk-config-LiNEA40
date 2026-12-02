@@ -124,7 +124,7 @@ layers:
   - Del
   - {type: held}
   - {t: ▽, type: trans}
-  - {t: ▽, type: trans}
+  - INS
   - {t: ▽, type: trans}
   Number:
   - F1
@@ -159,7 +159,7 @@ layers:
   - ENTER
   - {t: ▽, type: trans}
   - {t: ▽, type: trans}
-  - BOOT
+  - {t: ▽, type: trans}
   - ''
   - {type: held}
   - {t: ▽, type: trans}
@@ -251,7 +251,7 @@ layers:
   - Studio
   - {type: held}
   - {t: ▽, type: trans}
-  - BT CLR ALL
+  - ''
   Scroll:
   - {t: ▽, type: trans}
   - {t: ▽, type: trans}
@@ -294,14 +294,61 @@ layers:
   - {t: ▽, type: trans}
   - {t: ▽, type: trans}
   - {t: ▽, type: trans}
+  Precision:
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {type: held}
+  - {type: held}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - ''
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
+  - {t: ▽, type: trans}
 combos:
+- p: [20, 21, 28]
+  k: BT CLR ALL
+  l: [Setting]
 - p: [7, 8]
-  k: INS
+  k: Precision
   l: [Base]
 - p: [19, 17]
   k: 中click
+  l: [Base, Precision]
 - p: [18, 19]
   k: 右click
+  l: [Base, Precision]
 - p: [17, 18]
   k: Scroll
   l: [Base]
