@@ -1,4 +1,6 @@
 import asyncio
+import ctypes
+from ctypes import wintypes
 import multiprocessing as mp
 from contextlib import suppress
 import json
@@ -388,13 +390,37 @@ def rotary(model, active):
     return ["割当なし", "割当なし"]
 
 
+def apply_title_bar(root):
+    # Tk's content HWND is a child of the actual decorated window.
+    get_ancestor = ctypes.windll.user32.GetAncestor
+    get_ancestor.argtypes = (wintypes.HWND, wintypes.UINT)
+    get_ancestor.restype = wintypes.HWND
+    hwnd = get_ancestor(root.winfo_id(), 2)  # GA_ROOT
+    if not hwnd:
+        return
+    try:
+        set_attribute = ctypes.windll.dwmapi.DwmSetWindowAttribute
+    except (AttributeError, OSError):
+        return
+    set_attribute.argtypes = (wintypes.HWND, wintypes.DWORD, ctypes.c_void_p, wintypes.DWORD)
+    set_attribute.restype = ctypes.c_long
+    # Older builds can support dark mode without supporting explicit caption colors.
+    for attribute, value in ((20, 1), (35, 0x221c19), (36, 0xf6f2ee)):
+        data = wintypes.DWORD(value)  # COLORREF uses 0x00BBGGRR.
+        set_attribute(hwnd, attribute, ctypes.byref(data), ctypes.sizeof(data))
+
+
 def apply_theme(root):
     style = ttk.Style(root)
     style.theme_use("clam")
+    root.bind("<Map>", lambda event: apply_title_bar(root) if event.widget is root else None, add="+")
     bg, panel, edge = "#191c22", "#282d36", "#414955"
     ink, muted, accent = "#eef2f6", "#b3bdca", "#8eddec"
     style.configure(".", background=bg, foreground=ink, font=("Yu Gothic UI", 9),
                     bordercolor=edge, lightcolor=bg, darkcolor=bg, focuscolor=accent)
+    root.option_add("*Text.selectBackground", "#305564")
+    root.option_add("*Text.selectForeground", ink)
+    root.option_add("*Text.inactiveSelectBackground", "#374956")
     style.configure("Treeview", background=panel, fieldbackground=panel, foreground=ink,
                     bordercolor=edge, rowheight=23)
     style.map("Treeview", background=[("selected", "#305564")], foreground=[("selected", ink)])
@@ -415,6 +441,9 @@ def apply_theme(root):
     root.option_add("*TCombobox*Listbox.background", panel)
     root.option_add("*TCombobox*Listbox.foreground", ink)
     root.option_add("*TCombobox*Listbox.selectBackground", "#305564")
+    root.option_add("*TCombobox*Listbox.selectForeground", ink)
+    style.configure("Vertical.TScrollbar", troughcolor=bg, background=panel, arrowcolor=ink)
+    style.map("Vertical.TScrollbar", background=[("pressed", "#374956"), ("active", "#353e49")])
     style.layout("Tab.TRadiobutton", style.layout("Toolbutton"))
     style.configure("Tab.TRadiobutton", padding=(7,4), background=bg, foreground=muted)
     style.map("Tab.TRadiobutton", background=[("selected", "#29404a"), ("active", panel)],
