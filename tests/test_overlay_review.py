@@ -160,6 +160,24 @@ class PracticeDistance(unittest.TestCase):
                 ui.open_stats()
                 s = ui.stats_window
                 s.view.set("移動距離")
+                s.layer.current(2)  # Distance always includes the entire keyboard.
+                for source in (0,2,3):
+                    usage.db.execute("INSERT OR REPLACE INTO rhythm VALUES (?,?,?,?,?,?,?)",
+                                     (usage.layout,"2099-01-01",source,0,1,1,900))
+                s.view.set("迷い時間")
+                s.draw()
+                self.assertEqual(s.layer.get(),"Base以外")
+                def labels():
+                    return [s.canvas.itemcget(i,"text") for i in s.canvas.find_all() if s.canvas.type(i)=="text"]
+                for source in (2,3):
+                    self.assertIn(app.layer_name(ui.model['layers'][source][0])+" · "+s.key_label(ui.model,source,0),labels())
+                self.assertFalse(any(l.startswith("Base ·") for l in labels()))
+                s.layer.current(1)
+                s.draw()
+                self.assertTrue(any(l.startswith("Base ·") for l in labels()))
+                s.view.set("移動距離")
+                s.draw()
+                s.layer.current(2)
                 s.mouse_cm.set(30)
                 s.save_distance()
                 root.update_idletasks()

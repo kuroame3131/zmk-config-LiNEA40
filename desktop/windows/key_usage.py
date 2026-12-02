@@ -21,41 +21,6 @@ JIS_KEYS = {code:(offset+i, row, (0,1,2,3,3,6,6,7,8,9)[min(i,9)])
             for offset,row,codes in JIS_ROWS for i,code in enumerate(codes.split())}
 
 
-def jis_distance(model, counts):
-    positions = model["positions"]
-    rows = {}
-    for i,(w,h,x,y) in enumerate(positions):
-        rows.setdefault(y,[]).append((x+w/2,y+h/2,i))
-    full = [sorted(cols) for y,cols in sorted(rows.items()) if len(cols)==10]
-    if len(full)<3:
-        return 0,0,0
-    homes = full[1]
-    by_pos = {i:(x,y,(0,1,2,3,3,6,6,7,8,9)[j])
-              for cols in full[:3] for j,(x,y,i) in enumerate(cols)}
-    hits = 0
-    linea = jis = 0.0
-    for layer,pos,n in counts:
-        if pos not in by_pos:
-            continue
-        key = model["layers"][layer][1][pos]
-        if key == "trans":
-            key = model["layers"][0][1][pos]
-        if not key.startswith("kp "):
-            continue
-        code = key[3:]
-        if code.startswith(("LS(","RS(")) and code.endswith(")"):
-            code = code[3:-1]
-        if code not in JIS_KEYS:
-            continue
-        x,y,finger = by_pos[pos]
-        hx,hy,_ = homes[finger]
-        jx,jy,jhome = JIS_KEYS[code]
-        linea += math.hypot(x-hx,y-hy)*0.0001905*n
-        jis += math.hypot(jx-jhome,jy)*0.01905*n
-        hits += n
-    return hits,linea,jis
-
-
 class KeyUsage:
     def __init__(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -362,34 +327,39 @@ class UsageWindow:
             self.summary.configure(text="接続後に集計した配列がここに表示されます")
             return
         model = self.model
+        hesitation = self.view.get() == "迷い時間"
+        first_choice = "Base以外" if hesitation else "全レイヤー"
+        if self.layer["values"][0] != first_choice:
+            self.layer["values"] = (first_choice, *self.layer["values"][1:])
+            self.layer.current(0)
         layer = self.layer.current()-1
         practice = self.view.get() == "練習ミス"
-        self.layer.configure(state="disabled" if practice else "readonly")
+        self.layer.configure(state="disabled" if practice or self.view.get() == "移動距離" else "readonly")
         if self.view.get() == "移動距離":
             days = (1,7,0)[self.period.current()]
             since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
-            counts = self.usage.db.execute("""SELECT layer,pos,SUM(hits) FROM counts
-                WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY layer,pos""",
-                (self.ids[self.layout.current()],since,layer,layer))
-            hits,linea,jis = jis_distance(model,counts)
             trips = self.usage.db.execute("""SELECT COALESCE(SUM(trips),0) FROM mouse_trips
-                WHERE layout=? AND day>=? AND (?<0 OR layer=?)""",
-                (self.ids[self.layout.current()],since,layer,layer)).fetchone()[0]
-            travel = 2 * trips * int(self.mouse_cm.get()) / 100
-            self.bars([("LiNEA40 · 指",linea,f"{linea:.2f} m"),("JIS 109 · 指",jis,f"{jis:.2f} m"),
-                       ("外付けマウス · 右手往復",travel,f"{trips:,} 往復　{travel:.2f} m"),
-                       ("JIS ＋ 外付けマウス",jis+travel,f"{jis+travel:.2f} m")],False)
-            self.summary.configure(text=f"対象 {hits:,} 打鍵 ｜ 右手打鍵 → ポインター移動・クリック → 右手打鍵を1往復と推定（復帰レイヤー別）")
+                WHERE layout=? AND day>=?""",(self.ids[self.layout.current()],since)).fetchone()[0]
+            cm = int(self.mouse_cm.get())
+            saved = trips * 2 * cm / 100
+            canvas = self.canvas
+            x, y = canvas.winfo_width()/2, canvas.winfo_height()/2
+            canvas.create_text(x,y-37,text=f"{self.period.get()} · LiNEA40で省けた右手の移動",
+                               fill="#c4cfd8",font=("Yu Gothic UI",12))
+            canvas.create_text(x,y+3,text=f"{saved:,.2f} m",fill="#8edecb",font=("Segoe UI",32,"bold"))
+            canvas.create_text(x,y+45,text=f"推定 {trips:,} 往復 × 片道 {cm} cm × 2" if trips else
+                               "この期間の往復記録はまだありません",fill="#b3bdca")
+            self.summary.configure(text="一般的なキーボード＋外付けマウスと比較。内蔵トラックボールでは右手を持ち替えない想定です。")
             return
         if self.view.get() == "迷い時間":
             days = (1,7,0)[self.period.current()]
             since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
-            found = self.usage.db.execute("""SELECT pos,SUM(pauses),SUM(pause_ms),SUM(samples)
-                FROM rhythm WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY pos
-                HAVING SUM(pauses)>0 ORDER BY SUM(pause_ms) DESC,pos LIMIT 8""",
+            found = self.usage.db.execute("""SELECT layer,pos,SUM(pauses),SUM(pause_ms),SUM(samples)
+                FROM rhythm WHERE layout=? AND day>=? AND ((?<0 AND layer>0) OR layer=?)
+                GROUP BY layer,pos HAVING SUM(pauses)>0 ORDER BY SUM(pause_ms) DESC,layer,pos LIMIT 8""",
                 (self.ids[self.layout.current()],since,layer,layer))
-            rows = [(f"#{i+1}  {self.key_label(model,layer,i)}", ms,
-                     f"{n}/{samples} 回　平均 {ms/n/1000:.1f} 秒") for i,n,ms,samples in found]
+            rows = [(f"{self.name(model['layers'][source][0])} · {self.key_label(model,source,i)}", ms,
+                     f"{n}/{samples} 回　平均 {ms/n/1000:.1f} 秒") for source,i,n,ms,samples in found]
             if rows:
                 self.bars(rows, False)
             self.summary.configure(text="打鍵間隔0.8〜3秒の合計時間順　｜　回数／計測数・該当時の平均" if rows else "この条件の迷い時間はまだありません")
