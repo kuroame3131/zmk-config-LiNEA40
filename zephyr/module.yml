@@ -1,0 +1,5 @@
+name: linea40_overlay
+build:
+  settings:
+    dts_root: .
+  cmake: overlay_module

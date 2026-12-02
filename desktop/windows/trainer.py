@@ -1,5 +1,6 @@
 """Focused typing practice using the layout advertised by LiNEA40."""
 import hashlib
+import math
 import json
 import sqlite3
 import time
@@ -100,12 +101,18 @@ def courses(model, short, name):
 
 
 class Trainer:
+    duration = 60
+
     def __init__(self, root, model, short, name, directory):
         directory.mkdir(parents=True, exist_ok=True)
         self.db = sqlite3.connect(directory/"trainer.sqlite3")
         self.db.execute("""CREATE TABLE IF NOT EXISTS attempts (
             layout TEXT, course TEXT, lesson INTEGER, day TEXT, elapsed REAL, units INTEGER)""")
         self.short, self.name = short, name
+        self.db.execute("""CREATE TABLE IF NOT EXISTS rounds (
+            layout TEXT, course TEXT, day TEXT, seconds INTEGER, score INTEGER,
+            units INTEGER, mistakes INTEGER, inputs INTEGER, lessons INTEGER)""")
+        self.timer = None
         self.started = None
         self.win = tk.Toplevel(root)
         self.win.transient(root)
@@ -113,23 +120,32 @@ class Trainer:
         self.win.geometry("780x570")
         self.win.protocol("WM_DELETE_WINDOW", self.close)
         frame = ttk.Frame(self.win, padding=12)
+        self.practice = frame
         frame.pack(fill="both", expand=True)
         top = ttk.Frame(frame)
         top.pack(fill="x")
         self.note_course = None
         self.course = ttk.Combobox(top, state="readonly", width=42)
         self.course.pack(side="left")
-        ttk.Button(top,text="講義ノートを開く…",command=self.open_note).pack(side="left",padx=6)
+        self.note_button = ttk.Button(top,text="講義ノートを開く…",command=self.open_note)
+        self.note_button.pack(side="left",padx=6)
+        self.clock = ttk.Label(top,text="60 秒")
+        self.clock.pack(side="right")
         self.course.bind("<<ComboboxSelected>>", lambda _: self.select())
         self.heading = ttk.Label(frame, padding=(0,6))
         self.heading.pack(anchor="w")
         self.prompt = tk.Text(frame, height=5, wrap="word", font=("Yu Gothic UI",12),
                               bg="#203336", fg="#edfaf6", padx=8,pady=6, state="disabled")
         self.prompt.pack(fill="both",expand=True)
+        self.prompt.tag_configure("done", foreground="#80bcb0")
+        self.prompt.tag_configure("error", foreground="#ffffff",background="#aa373d",underline=True)
+        self.preview = ttk.Label(frame, foreground="#63777a",wraplength=720,padding=(0,4))
+        self.preview.pack(anchor="w")
         self.tip = ttk.Label(frame, wraplength=730, padding=(0,6))
         self.tip.pack(anchor="w")
         self.entry = tk.Text(frame,height=4,wrap="word",font=("Yu Gothic UI",12),undo=True)
         self.entry.pack(fill="both",expand=True)
+        self.entry.tag_configure("error", foreground="#ffffff",background="#aa373d",underline=True)
         self.entry.bind("<<Modified>>", self.edited)
         self.entry.bind("<KeyPress>", self.keypress)
         self.entry.bind("<<Paste>>", lambda _: "break")
@@ -138,11 +154,22 @@ class Trainer:
         bar.pack(fill="x")
         self.start_button = ttk.Button(bar,text="開始",command=self.start)
         self.start_button.pack(side="left")
-        ttk.Button(bar,text="次の課題",command=self.next).pack(side="left",padx=6)
+        self.skip = ttk.Button(bar,text="次の課題",command=self.next)
+        self.skip.pack(side="left",padx=6)
         self.result = ttk.Label(frame)
         self.result.pack(anchor="w")
         self.history = ttk.Label(frame)
         self.history.pack(anchor="w")
+        self.scores = ttk.Frame(self.win,padding=24)
+        ttk.Label(self.scores,text="練習結果",font=("Yu Gothic UI",16,"bold")).pack(anchor="w")
+        self.score_title = ttk.Label(self.scores,font=("Yu Gothic UI",22,"bold"),padding=(0,12))
+        self.score_title.pack(anchor="w")
+        self.metrics = ttk.Label(self.scores,justify="left")
+        self.metrics.pack(anchor="w")
+        self.past = ttk.Label(self.scores,justify="left",padding=(0,12))
+        self.past.pack(anchor="w")
+        ttk.Button(self.scores,text="もう一度（60秒）",command=self.start).pack(anchor="w")
+        ttk.Button(self.scores,text="コース選択へ",command=self.select).pack(anchor="w",pady=5)
         self.layout_id = None
         self.set_layout(model)
 
@@ -185,6 +212,7 @@ class Trainer:
         return self.course.get()
 
     def close(self):
+        self.stop_clock()
         self.db.close()
         self.win.destroy()
 
@@ -204,6 +232,14 @@ class Trainer:
         self.select()
 
     def select(self):
+        self.stop_clock()
+        self.started = None
+        self.scores.pack_forget()
+        self.practice.pack(fill="both",expand=True)
+        self.course.config(state="readonly")
+        for widget in (self.skip,self.note_button,self.start_button):
+            widget.config(state="normal")
+        self.clock.config(text=f"{self.duration} 秒")
         last = self.db.execute("SELECT lesson FROM attempts WHERE layout=? AND course=? ORDER BY rowid DESC LIMIT 1",
                                (self.layout_id,self.course_id())).fetchone()
         self.index = (last[0]+1 if last else 0) % len(self.catalog[self.course.get()])
@@ -214,18 +250,24 @@ class Trainer:
         self.prepare()
 
     def prepare(self):
-        self.started = None
         self.step = 0
+        self.previous_text = ""
+        self.prefix = 0
         items = self.catalog[self.course.get()]
         title,self.target = items[self.index]
         self.heading.config(text=f"{self.index+1} / {len(items)}　{title}")
         self.entry.config(state="normal")
         self.entry.delete("1.0","end")
+        self.entry.edit_reset()
         self.entry.edit_modified(False)
-        self.entry.config(state="disabled")
-        self.start_button.config(text="開始")
+        if self.started is None:
+            self.entry.config(state="disabled")
+        self.start_button.config(text=f"{self.duration} 秒で開始")
         self.result.config(text="")
         self.show_prompt()
+        _, successor = items[(self.index+1)%len(items)]
+        ahead = successor if isinstance(successor,str) else " → ".join(a for a,_ in successor)
+        self.preview.config(text="次　"+ahead.replace("\n"," ↵ ")[:100])
         self.hint("")
         self.show_history()
 
@@ -245,11 +287,32 @@ class Trainer:
         self.history.config(text="日別成績　"+("　｜　".join(f"{d}　{n}件・{u*60/t:.0f}{unit}" for d,n,u,t in rows) or "未完了"))
 
     def start(self):
-        self.prepare()
-        self.entry.config(state="normal")
-        self.entry.focus_set()
+        if self.scores.winfo_manager():
+            self.select()
         self.started = time.monotonic()
-        self.start_button.config(text="やり直す")
+        self.lesson_start = self.started
+        self.units = self.mistakes = self.inputs = self.completed = 0
+        self.prepare()
+        for widget in (self.course,self.skip,self.note_button,self.start_button):
+            widget.config(state="disabled")
+        self.entry.focus_set()
+        self.countdown()
+
+    def stop_clock(self):
+        if self.timer is not None:
+            self.win.after_cancel(self.timer)
+            self.timer = None
+
+    def countdown(self):
+        self.timer = None
+        if self.started is None:
+            return
+        remaining = self.duration-(time.monotonic()-self.started)
+        if remaining <= 0:
+            self.end_round()
+        else:
+            self.clock.config(text=f"残り {math.ceil(remaining)} 秒")
+            self.timer = self.win.after(100,self.countdown)
 
     def hint(self, typed):
         if isinstance(self.target,list):
@@ -273,7 +336,31 @@ class Trainer:
         self.entry.edit_modified(False)
         if self.started is None or not isinstance(self.target,str):
             return
+        if time.monotonic()-self.started >= self.duration:
+            self.end_round()
+            return
         typed = self.entry.get("1.0","end-1c")
+        previous = self.previous_text
+        left = 0
+        while left < min(len(previous),len(typed)) and previous[left]==typed[left]:
+            left += 1
+        end,old_end = len(typed),len(previous)
+        while end>left and old_end>left and typed[end-1]==previous[old_end-1]:
+            end -= 1
+            old_end -= 1
+        self.inputs += end-left
+        self.mistakes += sum(self.target[i:i+1]!=typed[i] for i in range(left,end))
+        self.previous_text = typed
+        self.prefix = next((i for i,(a,b) in enumerate(zip(typed,self.target)) if a!=b),
+                           min(len(typed),len(self.target)))
+        self.prompt.tag_remove("done","1.0","end")
+        self.prompt.tag_add("done","1.0",f"1.0+{self.prefix}c")
+        for widget in (self.entry,self.prompt):
+            widget.tag_remove("error","1.0","end")
+        if self.prefix < len(typed):
+            start = f"1.0+{self.prefix}c"
+            self.entry.tag_add("error",start,start+"+1c")
+            self.prompt.tag_add("error",start,start+"+1c")
         if typed == self.target:
             self.finish()
         else:
@@ -282,10 +369,14 @@ class Trainer:
     def keypress(self,event):
         if self.started is None or isinstance(self.target,str):
             return
+        if time.monotonic()-self.started >= self.duration:
+            self.end_round()
+            return "break"
         key = event.keysym.upper()
         if key.startswith(("SHIFT_", "CONTROL_", "ALT_")):
             return "break"
         chord = ("Ctrl+" if event.state & 4 else "") + ("Shift+" if event.state & 1 else "") + key
+        self.inputs += 1
         if chord == self.target[self.step][1] and not event.state & 0x20008:
             self.step += 1
             if self.step==len(self.target):
@@ -294,18 +385,49 @@ class Trainer:
                 self.show_prompt()
                 self.hint("")
         else:
+            self.mistakes += 1
+            self.prompt.tag_add("error",f"{self.step+1}.0",f"{self.step+1}.end")
             self.tip.config(text="次の操作は "+self.target[self.step][1])
         return "break"
 
     def finish(self):
-        seconds = max(time.monotonic()-self.started,0.01)
-        self.started = None
+        now = time.monotonic()
+        seconds = max(now-self.lesson_start,0.01)
         units = len(self.target)
-        unit = "字/分" if isinstance(self.target,str) else "操作/分"
-        self.entry.config(state="disabled")
         with self.db:
             self.db.execute("INSERT INTO attempts VALUES (?,?,?,?,?,?)",(self.layout_id,self.course_id(),
                             self.index,date.today().isoformat(),seconds,units))
-        self.result.config(text=f"完了　{seconds:.1f} 秒　·　{units*60/seconds:.0f} {unit}")
-        self.tip.config(text="「次の課題」で続けられます。")
-        self.show_history()
+        self.units += units
+        self.completed += 1
+        self.lesson_start = now
+        self.next()
+
+    def end_round(self):
+        if self.started is None:
+            return
+        self.stop_clock()
+        self.started = None
+        units = self.units + (self.prefix if isinstance(self.target,str) else self.step)
+        accuracy = (self.inputs-self.mistakes)/self.inputs if self.inputs else 0
+        score = round(units*100*accuracy)
+        key = self.layout_id,self.course_id(),self.duration
+        prior = self.db.execute("""SELECT count(*),max(score),avg(score) FROM rounds
+            WHERE layout=? AND course=? AND seconds=?""",key).fetchone()
+        with self.db:
+            self.db.execute("INSERT INTO rounds VALUES (?,?,?,?,?,?,?,?,?)",
+                            (*key[:2],date.today().isoformat(),self.duration,score,units,
+                             self.mistakes,self.inputs,self.completed))
+        unit = "字" if isinstance(self.target,str) else "操作"
+        self.practice.pack_forget()
+        self.scores.pack(fill="both",expand=True)
+        self.score_title.config(text=f"{score:,} 点")
+        self.metrics.config(text=f"{self.course.get()}　·　{self.duration} 秒\n\n"
+                            f"正しく進んだ量　{units} {unit}　　速度　{units*60/self.duration:.1f} {unit}/分\n"
+                            f"正確率　{accuracy:.1%}　　ミス　{self.mistakes}　　完了課題　{self.completed}\n"
+                            "スコア ＝ 正しく進んだ量 × 100 × 正確率")
+        comparison = (f"過去最高　{prior[1]:,} 点　　過去平均　{prior[2]:,.0f} 点（{prior[0]} 回）"
+                      if prior[0] else "この条件で初めての記録です")
+        daily = self.db.execute("""SELECT day,count(*),max(score) FROM rounds
+            WHERE layout=? AND course=? AND seconds=? GROUP BY day ORDER BY day DESC LIMIT 3""",key)
+        self.past.config(text=comparison+"\n\n日別成績（今回を含む）\n"+
+                         "\n".join(f"{day}　{n} 回　最高 {best:,} 点" for day,n,best in daily))

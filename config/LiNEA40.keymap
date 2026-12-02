@@ -14,6 +14,7 @@
 #define ACTION 4
 #define SETTING 5
 #define SCROLL 6
+#define PRECISION 7
 
 //mouse cursol
 
@@ -48,6 +49,10 @@
 
 / {
     input_processors {
+        overlay_scroll: overlay_scroll {
+            compatible = "linea40,scroll-observer";
+            #input-processor-cells = <0>;
+        };
         zip_wheel_scaler: zip_wheel_scaler {
             compatible = "zmk,input-processor-scaler";
             #input-processor-cells = <2>;
@@ -59,21 +64,31 @@
 };
 
 &msc_input_listener {
+    // Encoder wheel distance in high-resolution units, independent of the ball.
+    input-processors = <&zip_scroll_scaler 8 1>;
+    fine_scroll {
+        layers = <SYMBOL>;
+        input-processors = <&zip_scroll_scaler 2 1>;
+    };
+    number_scroll {
+        layers = <NUMBER>;
+        input-processors = <&zip_scroll_scaler 16 1>;
+    };
     speed_up {
         layers = <ACTION>;
-        input-processors = <&zip_wheel_scaler 3 1>; //スクロールを3倍速にする
+        input-processors = <&zip_wheel_scaler 3 1>, <&zip_scroll_scaler 16 1>;
     };
 };
 
 &trackball_listener {
+    // The PMW3610 emits whole wheel ticks on SETTING. SCROLL overrides this path.
+    input-processors = <&zip_scroll_scaler 16 1>;
     scroller {
         layers = <SCROLL>;
         input-processors =
             <&zip_xy_transform INPUT_TRANSFORM_Y_INVERT>,
-            //スクロール方向を逆転,,,,,,,,,,,,,
-            <&zip_xy_scaler 1 16>,
-            //ボール移動量を1/16に減速（数字を大きくするほど遅い）,,,,,,,,,,,,,
-            <&zip_xy_to_scroll_mapper>;
+            // Preserve each motion count: 16 counts still represent one wheel tick.
+            <&zip_xy_to_scroll_mapper>, <&overlay_scroll>;
     };
 };
 
@@ -81,8 +96,14 @@
     combos {
         compatible = "zmk,combos";
 
-        InsertKey {
-            bindings = <&kp INS>;
+        ClearAllProfiles {
+            bindings = <&bt BT_CLR_ALL>;
+            key-positions = <20 21 28>;
+            layers = <SETTING>;
+        };
+
+        PrecisionHold {
+            bindings = <&mo 7>;
             key-positions = <7 8>;
             layers = <0>;
         };
@@ -90,14 +111,17 @@
         CenterClick {
             bindings = <&mkp MB3>;
             key-positions = <19 17>;
+            layers = <0 PRECISION>;
         };
 
         RightClick {
             bindings = <&mkp MB2>;
             key-positions = <18 19>;
+            layers = <0 PRECISION>;
         };
 
         scroll_change {
+            timeout-ms = <90>;
             bindings = <&mo 6>;
             key-positions = <17 18>;
             layers = <0>;
@@ -190,10 +214,10 @@
 &kp LS(N1)    &kp LS(N2)  &kp LS(N3)    &kp LS(N4)   &kp LS(N5)                           &kp LS(N6)    &kp LS(N7)    &kp LS(N8)    &kp LS(N9)    &kp LBKT
 &kp SLASH     &kp INT1    &kp SEMI      &kp SQT      &kp LS(EQUAL)                        &kp LS(INT3)  &kp LS(LBKT)  &kp RBKT      &kp BSLH      &kp LS(MINUS)
 &kp QUESTION  &kp MINUS   &kp LS(SEMI)  &kp LS(SQT)  &kp LS(MINUS)                        &kp EQUAL     &kp INT3      &kp LS(RBKT)  &kp LS(BSLH)  &kp LS(INT1)
-&trans        &trans      &trans        &none        &trans         &trans    &kp DELETE  &trans                      &trans        &trans        &trans
+&trans        &trans      &trans        &none        &trans         &trans    &kp DELETE  &trans                      &trans        &kp INS        &trans
             >;
 
-            sensor-bindings = <&re_kp C_VOLUME_DOWN C_VOLUME_UP>;
+            sensor-bindings = <&mouse_scrl SCRL_DOWN SCRL_UP>;
         };
 
         NUMBER {
@@ -201,7 +225,7 @@
 &kp F1   &kp F2   &kp F3       &kp F4  &kp F5                      &kp LS(SEMI)  &kp N7  &kp N8  &kp N9  &kp MINUS
 &kp F6   &kp F7   &kp F8       &kp F9  &kp F10                     &kp LS(SQT)   &kp N4  &kp N5  &kp N6  &kp SLASH
 &kp F11  &kp F12  &trans       &trans  &trans                      &trans        &kp N1  &kp N2  &kp N3  &kp ENTER
-&trans   &trans   &bootloader  &none   &trans   &trans    &kp DOT  &kp N0                &trans  &trans  &trans
+&trans   &trans   &trans       &none   &trans   &trans    &kp DOT  &kp N0                &trans  &trans  &trans
             >;
 
             sensor-bindings = <&mouse_scrl SCRL_DOWN SCRL_UP>;
@@ -223,7 +247,7 @@
 &bt BT_SEL 0  &bt BT_SEL 1  &bt BT_SEL 2  &bt BT_SEL 3  &bt BT_SEL 4                              &bt BT_SEL 0    &bt BT_SEL 1  &bt BT_SEL 2  &bt BT_SEL 3  &bt BT_SEL 4
 &trans        &trans        &trans        &trans        &trans                                    &trans          &trans        &trans        &trans        &trans
 &trans        &trans        &trans        &trans        &trans                                    &trans          &trans        &trans        &trans        &bt BT_CLR
-&trans        &trans        &trans        &none         &trans        &bootloader    &bootloader  &studio_unlock                &trans        &trans        &bt BT_CLR_ALL
+&trans        &trans        &trans        &none         &trans        &bootloader    &bootloader  &studio_unlock                &trans        &trans        &none
             >;
 
             sensor-bindings = <&inc_dec_kp RIGHT_ARROW LEFT_ARROW>;
@@ -238,6 +262,15 @@
             >;
 
             sensor-bindings = <&inc_dec_kp DOWN_ARROW UP_ARROW>;
+        };
+
+        PRECISION {
+            bindings = <
+&trans  &trans  &trans  &trans  &trans                    &trans  &trans  &trans  &trans  &trans
+&trans  &trans  &trans  &trans  &trans                    &trans  &trans  &trans  &trans  &trans
+&trans  &trans  &trans  &trans  &trans                    &trans  &trans  &trans  &trans  &trans
+&trans  &trans  &trans  &none   &trans  &trans    &trans  &trans          &trans  &trans  &trans
+            >;
         };
     };
 };
