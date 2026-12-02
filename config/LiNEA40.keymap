@@ -64,12 +64,19 @@
 };
 
 &msc_input_listener {
-    // Encoder steps are whole wheel ticks; send 16 high-resolution units per tick.
-    input-processors = <&zip_scroll_scaler 16 1>;
+    // Encoder wheel distance in high-resolution units, independent of the ball.
+    input-processors = <&zip_scroll_scaler 8 1>;
+    fine_scroll {
+        layers = <SYMBOL>;
+        input-processors = <&zip_scroll_scaler 2 1>;
+    };
+    number_scroll {
+        layers = <NUMBER>;
+        input-processors = <&zip_scroll_scaler 16 1>;
+    };
     speed_up {
         layers = <ACTION>;
-        process-next;
-        input-processors = <&zip_wheel_scaler 3 1>; //スクロールを3倍速にする
+        input-processors = <&zip_wheel_scaler 3 1>, <&zip_scroll_scaler 16 1>;
     };
 };
 
@@ -210,7 +217,7 @@
 &trans        &trans      &trans        &none        &trans         &trans    &kp DELETE  &trans                      &trans        &kp INS        &trans
             >;
 
-            sensor-bindings = <&re_kp C_VOLUME_DOWN C_VOLUME_UP>;
+            sensor-bindings = <&mouse_scrl SCRL_DOWN SCRL_UP>;
         };
 
         NUMBER {
