@@ -463,6 +463,7 @@ class Overlay:
         self.live = False
         self.inertia = Inertia()
         apply_theme(root)
+        root.iconbitmap(str(HERE / "linea40.ico"))
         root.title("LiNEA40  ·  Layer Monitor")
         root.attributes("-topmost", True)
         root.configure(bg="#191c22")
@@ -942,6 +943,7 @@ class Overlay:
 
 
 if __name__ == "__main__":
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID("LiNEA40.LayerMonitor")
     root = tk.Tk()
     ui = Overlay(root)
     ui.connection = Connection(root)
