@@ -1,4 +1,5 @@
 import hashlib
+import math
 import json
 import msvcrt
 import sqlite3
@@ -8,6 +9,53 @@ from datetime import date, timedelta
 from tkinter import ttk
 
 
+# JIS 109 alphanumeric block; coordinates are in key units relative to A.
+# Each row lists HID usages at the physical JIS key positions.
+JIS_ROWS = (
+    (-0.75,-2,"N1 N2 N3 N4 N5 N6 N7 N8 N9 N0 MINUS EQUAL INT3"),
+    (-0.25,-1,"Q W E R T Y U I O P LBKT RBKT"),
+    (0,0,"A S D F G H J K L SEMI SQT NUHS"),
+    (0.5,1,"Z X C V B N M COMMA DOT SLASH INT1"),
+)
+JIS_KEYS = {code:(offset+i, row, (0,1,2,3,3,6,6,7,8,9)[min(i,9)])
+            for offset,row,codes in JIS_ROWS for i,code in enumerate(codes.split())}
+
+
+def jis_distance(model, counts):
+    positions = model["positions"]
+    rows = {}
+    for i,(w,h,x,y) in enumerate(positions):
+        rows.setdefault(y,[]).append((x+w/2,y+h/2,i))
+    full = [sorted(cols) for y,cols in sorted(rows.items()) if len(cols)==10]
+    if len(full)<3:
+        return 0,0,0
+    homes = full[1]
+    by_pos = {i:(x,y,(0,1,2,3,3,6,6,7,8,9)[j])
+              for cols in full[:3] for j,(x,y,i) in enumerate(cols)}
+    hits = 0
+    linea = jis = 0.0
+    for layer,pos,n in counts:
+        if pos not in by_pos:
+            continue
+        key = model["layers"][layer][1][pos]
+        if key == "trans":
+            key = model["layers"][0][1][pos]
+        if not key.startswith("kp "):
+            continue
+        code = key[3:]
+        if code.startswith(("LS(","RS(")) and code.endswith(")"):
+            code = code[3:-1]
+        if code not in JIS_KEYS:
+            continue
+        x,y,finger = by_pos[pos]
+        hx,hy,_ = homes[finger]
+        jx,jy,jhome = JIS_KEYS[code]
+        linea += math.hypot(x-hx,y-hy)*0.0001905*n
+        jis += math.hypot(jx-jhome,jy)*0.01905*n
+        hits += n
+    return hits,linea,jis
+
+
 class KeyUsage:
     def __init__(self, path):
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -15,6 +63,13 @@ class KeyUsage:
         self.db.execute("PRAGMA journal_mode=WAL")
         self.db.execute("PRAGMA synchronous=NORMAL")
         self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS rhythm (
+                layout TEXT, day TEXT, layer INTEGER, pos INTEGER, samples INTEGER,
+                pauses INTEGER, pause_ms INTEGER, PRIMARY KEY(layout,day,layer,pos)
+            ) WITHOUT ROWID;
+            CREATE TABLE IF NOT EXISTS growth (
+                id INTEGER PRIMARY KEY CHECK(id=1), hidden_ms INTEGER, best_ms INTEGER);
+            INSERT OR IGNORE INTO growth VALUES(1,0,0);
             CREATE TABLE IF NOT EXISTS layouts (
                 id TEXT PRIMARY KEY, model TEXT NOT NULL
             );
@@ -32,9 +87,14 @@ class KeyUsage:
             ) WITHOUT ROWID;
         """)
         self.previous = None
+        self.reset_rhythm()
         self.layout = None
         self.lock_path = path.with_suffix(".lock")
         self.lock = None
+
+    def reset_rhythm(self):
+        self.last_tap = None
+        self.blind_since = None
 
     def acquire(self):
         if self.lock is not None:
@@ -62,6 +122,7 @@ class KeyUsage:
         return key
 
     def select_layout(self, model):
+        self.reset_rhythm()
         self.layout = self.register_layout(model)
         self.model = model
         self.candidate = self.deleting = None
@@ -93,21 +154,24 @@ class KeyUsage:
         if pos >= self.size:
             return
         binding = self.model["layers"][layer][1][pos].split()
+        if binding == ["trans"]:
+            binding = self.model["layers"][0][1][pos].split()
         if not binding:
             return
         key = binding[-1]
         if key in ("BACKSPACE", "BSPC", "BSPACE") and binding[0] in ("kp","lt","mt"):
             if last and last[0] == layer and 0 <= stamp-last[2] <= 0.8:
                 self.deleting = (pos, stamp, last)
-        elif binding[0] == "kp" and (len(key) == 1 or key in
-                ("SPACE","COMMA","DOT","SEMI","SLASH","MINUS","EQUAL","SQT","LBKT","RBKT","BSLH","GRAVE")
-                or (len(key)==2 and key[0]=="N" and key[1].isdigit())):
-            self.candidate = (layer, pos, stamp)
+        elif binding[0] == "kp":
+            plain = key[3:-1] if key.startswith(("LS(","RS(")) and key.endswith(")") else key
+            if plain in JIS_KEYS or plain == "SPACE":
+                self.candidate = (layer, pos, stamp)
 
-    def observe(self, mask, layer, record, stamp=None):
+    def observe(self, mask, layer, record, stamp=None, hidden=False):
         prev, self.previous = self.previous, mask
         if not record or prev is None or self.layout is None or not 0 <= layer < self.layers:
             self.candidate = self.deleting = None
+            self.reset_rhythm()
             return
         corrected = self.correction(prev, mask, layer, time.monotonic() if stamp is None else stamp)
         if corrected:
@@ -118,13 +182,31 @@ class KeyUsage:
         rising = mask & ~prev & ((1 << self.size) - 1)
         if not rising:
             return
+        stamp = time.monotonic() if stamp is None else stamp
         day = date.today().isoformat()
+        gap = round((stamp-self.last_tap)*1000) if self.last_tap is not None else 0
+        self.last_tap = stamp
+        if not hidden or not 0 < gap <= 3000:
+            self.blind_since = None
+        blind_gap = gap if hidden and self.blind_since is not None else 0
+        if hidden and self.blind_since is None:
+            self.blind_since = stamp
+        single = rising.bit_count() == 1
         rows = []
         while rising:
             bit = rising & -rising
             rows.append((self.layout, day, layer, bit.bit_length()-1))
             rising ^= bit
         with self.db:
+            if single and 0 < gap <= 3000:
+                pause = int(gap >= 800)
+                self.db.execute("""INSERT INTO rhythm VALUES (?,?,?,?,1,?,?)
+                    ON CONFLICT(layout,day,layer,pos) DO UPDATE SET samples=samples+1,
+                    pauses=pauses+excluded.pauses,pause_ms=pause_ms+excluded.pause_ms""",
+                    (*rows[0],pause,gap*pause))
+            if blind_gap:
+                self.db.execute("UPDATE growth SET hidden_ms=hidden_ms+?,best_ms=max(best_ms,?) WHERE id=1",
+                                (blind_gap,round((stamp-self.blind_since)*1000)))
             self.db.executemany("""INSERT INTO counts VALUES (?,?,?,?,1)
                 ON CONFLICT(layout,day,layer,pos) DO UPDATE SET hits=hits+1""", rows)
 
@@ -145,10 +227,10 @@ class UsageWindow:
         views = ttk.Frame(self.win, padding=(6, 0))
         views.pack(fill="x")
         self.view = tk.StringVar(value="ヒートマップ")
-        for title in ("ヒートマップ", "変更前後", "レイヤー別上位", "練習ミス", "修正候補"):
+        for title in ("ヒートマップ", "変更前後", "レイヤー別上位", "練習ミス", "修正候補", "迷い時間", "移動距離"):
             ttk.Radiobutton(views, style="Tab.TRadiobutton", text=title, variable=self.view, value=title,
                             command=self.draw).pack(side="left", padx=(0,8))
-        self.baseline = ttk.Combobox(views, state="readonly", width=23)
+        self.baseline = ttk.Combobox(self.win, state="readonly", width=23)
         self.baseline.bind("<<ComboboxSelected>>", lambda _: self.draw())
         self.selectors = []
         for label, width in (("配列", 21), ("レイヤー", 16), ("期間", 11)):
@@ -208,7 +290,7 @@ class UsageWindow:
     def draw(self):
         compare = self.view.get() == "変更前後"
         if compare:
-            self.baseline.pack(side="left")
+            self.baseline.pack(before=self.canvas,anchor="w",padx=6)
         else:
             self.baseline.pack_forget()
         self.canvas.delete("all")
@@ -219,6 +301,31 @@ class UsageWindow:
         layer = self.layer.current()-1
         practice = self.view.get() == "練習ミス"
         self.layer.configure(state="disabled" if practice else "readonly")
+        if self.view.get() == "移動距離":
+            days = (1,7,0)[self.period.current()]
+            since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
+            counts = self.usage.db.execute("""SELECT layer,pos,SUM(hits) FROM counts
+                WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY layer,pos""",
+                (self.ids[self.layout.current()],since,layer,layer))
+            hits,linea,jis = jis_distance(model,counts)
+            if max(linea,jis)>0:
+                self.bars([("LiNEA40",linea,f"{linea:.2f} m"),("JIS 109",jis,f"{jis:.2f} m")],False)
+            diff = jis-linea
+            self.summary.configure(text=f"対象 {hits:,} 打鍵　｜　ホームから片道・19.05 mm/U　｜　JIS比 {abs(diff):.2f} m "+("短い" if diff>=0 else "長い"))
+            return
+        if self.view.get() == "迷い時間":
+            days = (1,7,0)[self.period.current()]
+            since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
+            found = self.usage.db.execute("""SELECT pos,SUM(pauses),SUM(pause_ms),SUM(samples)
+                FROM rhythm WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY pos
+                HAVING SUM(pauses)>0 ORDER BY SUM(pause_ms) DESC,pos LIMIT 8""",
+                (self.ids[self.layout.current()],since,layer,layer))
+            rows = [(f"#{i+1}  {self.key_label(model,layer,i)}", ms,
+                     f"{n}/{samples} 回　平均 {ms/n/1000:.1f} 秒") for i,n,ms,samples in found]
+            if rows:
+                self.bars(rows, False)
+            self.summary.configure(text="打鍵間隔0.8〜3秒の合計時間順　｜　回数／計測数・該当時の平均" if rows else "この条件の迷い時間はまだありません")
+            return
         if practice or self.view.get() == "修正候補":
             days = (1,7,0)[self.period.current()]
             since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""

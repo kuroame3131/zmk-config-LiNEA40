@@ -16,6 +16,7 @@ import sqlite3
 from inertia import Inertia
 from key_usage import KeyUsage, UsageWindow
 from trainer import Trainer
+from coach import Coach
 
 HERE = Path(__file__).resolve().parent
 SERVICE, STATE, LAYOUT, KEYS, MOTION = [UUID(f"49eb91c{n}-1596-43d0-b6d4-e490c1626fc1") for n in range(5)]
@@ -436,12 +437,16 @@ class Overlay:
         self.choice.bind("<<ComboboxSelected>>", lambda _: self.draw())
         self.status = tk.Label(bar, text="接続を確認中", fg="#bcd0cb", bg="#191c22", anchor="w", font=("Yu Gothic UI", 11, "bold"))
         self.status.pack(side="left", fill="x", expand=True)
-        settings = ttk.Frame(root, padding=(12,2))
+        self.settings = ttk.Frame(root,padding=(10,2))
+        settings = ttk.Frame(self.settings)
+        settings.pack(fill="x")
+        coach_controls = ttk.Frame(self.settings)
+        coach_controls.pack(fill="x")
         def toggle_settings():
-            if settings.winfo_manager():
-                settings.pack_forget()
+            if self.settings.winfo_manager():
+                self.settings.pack_forget()
             else:
-                settings.pack(after=bar, fill="x")
+                self.settings.pack(after=bar, fill="x")
         ttk.Button(bar, text="⚙  設定", command=toggle_settings).pack(side="right")
         self.show_keys = tk.BooleanVar(value=True)
         self.key_toggle = ttk.Checkbutton(settings, text="押下表示", variable=self.show_keys,
@@ -480,6 +485,11 @@ class Overlay:
             self.stats_button.configure(state="disabled")
         self.detail = tk.Label(footer, bg="#191c22", fg="#aee1d3", font=("Yu Gothic UI", 10))
         self.detail.pack(side="left", expand=True)
+        strip = ttk.Frame(root,padding=(10,0))
+        strip.pack(side="bottom",fill="x")
+        self.legends = {}
+        self.legend_colors = {}
+        self.coach = Coach(self, coach_controls, strip)
         self.canvas = tk.Canvas(root, bg="#191c22", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=9, pady=7)
         self.canvas.bind("<Configure>", lambda _: self.draw())
@@ -581,6 +591,10 @@ class Overlay:
                     self.record_failed(exc)
                     return
         else:
+            self.usage.previous = None
+            self.usage.reset_rhythm()
+            if hasattr(self, "coach"):
+                self.coach.reset_input()
             self.usage.release()
             want_record.clear()
         self.record_status()
@@ -616,6 +630,7 @@ class Overlay:
                         self.record_failed(exc)
                 self.choices()
             elif kind == "keys_reset":
+                self.coach.reset_input()
                 if self.usage:
                     self.usage.previous = None
                 continue
@@ -624,8 +639,12 @@ class Overlay:
                 if self.usage:
                     try:
                         first = self.usage.previous is None
+                        if kind=="keys" and self.recording.get() and self.live:
+                            self.coach.input(self.usage.previous,value,stamp,self.model["layers"][self.mask.bit_length()-1][1])
+                        else:
+                            self.coach.reset_input()
                         self.usage.observe(value, self.mask.bit_length()-1,
-                                           kind == "keys" and self.recording.get() and self.live, stamp)
+                                           kind == "keys" and self.recording.get() and self.live, stamp, hidden=self.coach.hidden)
                         if first:
                             self.record_status()
                     except sqlite3.Error as exc:
@@ -667,6 +686,7 @@ class Overlay:
                 self.inertia_toggle.configure(text="慣性" if value else "慣性（再試行中）")
                 continue
             else:
+                self.coach.reset_input()
                 if self.usage:
                     self.usage.previous = None
                 self.report_keys = False
@@ -684,6 +704,7 @@ class Overlay:
             self.paint_keys()
         if self.live and self.inertia_on.get():
             self.inertia.advance(time.monotonic())
+        self.coach.tick()
         delay = 20 if self.flash_until or (self.live and self.inertia_on.get()) else (50 if self.live else 150)
         self.root.after(delay, self.poll)
 
@@ -719,6 +740,8 @@ class Overlay:
         turns = rotary(self.model, active)
         self.detail.config(text=("ロータリー     ↻ " + turns[0] + "       ↺ " + turns[1]) if turns else "ロータリー情報なし")
         self.key_shapes.clear()
+        self.legends.clear()
+        self.legend_colors.clear()
         self.paint_mask = 0
         for idx, (w,h,x,y) in enumerate(pos):
             source = next((i for i in active if layers[i][1][idx] != "trans"), active[-1])
@@ -737,9 +760,13 @@ class Overlay:
                 if key not in ("none", "trans"):
                     label += "\n押す " + caption(key, layers).replace("\n", " / ")
             size = max(7, min(12, int((x2-x1)*1.32/max(4,max(map(len,label.splitlines()))))))
-            c.create_text((x1+x2)/2,(y1+y2)/2,text=label,justify="center",
+            legend = c.create_text((x1+x2)/2,(y1+y2)/2,text=label,justify="center",
                           fill="#f5f7fa" if native else "#aeb7c3", font=("Segoe UI",size))
 
+            if idx != 33 and key not in ("none","trans"):
+                self.legends[idx] = legend
+                self.legend_colors[idx] = "#f5f7fa" if native else "#aeb7c3"
+        self.coach.apply_fade(active[0])
         if self.show_combos.get():
             self.draw_combos(active[0], pos, sx, sy)
         # One unpopulated 1U slot between Enter and Kana on the right thumb row.
