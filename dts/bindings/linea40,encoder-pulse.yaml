@@ -1,0 +1,7 @@
+description: Send one complete wheel movement or key tap per encoder trigger
+compatible: "linea40,encoder-pulse"
+include: one_param.yaml
+properties:
+  wheel:
+    type: boolean
+    description: Send a vertical wheel movement instead of tapping a key

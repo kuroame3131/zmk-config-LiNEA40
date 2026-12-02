@@ -25,13 +25,10 @@
     acceleration-exponent = <2>;
 };
 
-//mouse scroll
-
-&msc {
-    delay-ms = <3>;
-    trigger-period-ms = <3>;
-    time-to-max-speed-ms = <100>;
-    acceleration-exponent = <0>;
+// Encoder actions complete on the press edge, even if the queue drops a release.
+&inc_dec_kp {
+    bindings = <&encoder_tap>, <&encoder_tap>;
+    tap-ms = <0>;
 };
 
 &mt {
@@ -161,6 +158,15 @@
     };
 
     behaviors {
+        encoder_wheel: encoder_wheel {
+            compatible = "linea40,encoder-pulse";
+            #binding-cells = <1>;
+            wheel;
+        };
+        encoder_tap: encoder_tap {
+            compatible = "linea40,encoder-pulse";
+            #binding-cells = <1>;
+        };
         re_kp: sensor_rotate_kp {
             compatible = "zmk,behavior-sensor-rotate-var";
             #sensor-binding-cells = <2>;
@@ -170,9 +176,8 @@
         mouse_scrl: mouse_wheel_scrl {
             compatible = "zmk,behavior-sensor-rotate-var";
             #sensor-binding-cells = <2>;
-            bindings = <&msc>, <&msc>;
-
-            tap-ms = <20>;
+            bindings = <&encoder_wheel>, <&encoder_wheel>;
+            tap-ms = <0>;
         };
     };
 
