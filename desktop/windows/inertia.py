@@ -44,6 +44,7 @@ class Inertia:
         self.stamp = self.destination = None
         self.velocity = (0, 0)
         self.remainder = [0.0, 0.0]
+        self.samples = 0
         self.last = self.tick = 0
 
     def motion(self, stamp, dx, dy, received):
@@ -56,22 +57,27 @@ class Inertia:
         else:
             # A fresh movement always cancels the preceding tail. Estimate speed
             # from the keyboard clock, independent of BLE notification batching.
-            self.velocity = tuple(max(-3500, min(3500, v * 7500 / elapsed)) for v in (dx, dy))
+            weight = 1 - math.exp(-elapsed / 32) if self.samples else 1
+            speed = (dx * 7500 / elapsed, dy * 7500 / elapsed)
+            limit = min(1, 2800 / max(1, math.hypot(*speed)))
+            self.velocity = tuple(old + weight * (new * limit - old)
+                                  for old, new in zip(self.velocity, speed))
+            self.samples += 1
             self.remainder = [0.0, 0.0]
         self.destination, self.stamp, self.last = destination, stamp, received
-        self.tick = received + 0.085
+        self.tick = received + min(0.085, max(0.036, elapsed * 0.00145))
 
     def advance(self, now):
         age = now - self.last
         if self.stamp is None or now <= self.tick:
             return
-        if (age > 0.55 or now - self.tick > 0.1 or max(map(abs, self.velocity)) < 650
+        if (age > 0.4 or now - self.tick > 0.055 or self.samples < 2 or math.hypot(*self.velocity) < 500
                 or self.destination is None or self.target() != self.destination):
             self.reset()
             return
         # Integrate exponential decay across each actual timer interval.
-        factor = 0.13 * 0.55 * (math.exp(-(self.tick-self.last-0.085)/0.13)
-                                  - math.exp(-(age-0.085)/0.13))
+        start = max(self.tick, now - 0.018) - self.last
+        factor = 0.095 * 0.68 * (math.exp(-start / 0.095) - math.exp(-age / 0.095))
         amount = [v*factor+r for v, r in zip(self.velocity, self.remainder)]
         delta = [int(n) for n in amount]
         self.remainder = [n-d for n, d in zip(amount, delta)]

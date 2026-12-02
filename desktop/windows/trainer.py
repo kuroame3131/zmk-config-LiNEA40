@@ -169,10 +169,26 @@ class Trainer:
         ttk.Label(self.scores,text="練習結果",font=("Yu Gothic UI",16,"bold")).pack(anchor="w")
         self.score_title = ttk.Label(self.scores,font=("Yu Gothic UI",22,"bold"),padding=(0,4))
         self.score_title.pack(anchor="w")
-        self.metrics = ttk.Label(self.scores,justify="left")
-        self.metrics.pack(anchor="w")
-        self.past = ttk.Label(self.scores,justify="left",padding=(0,12))
-        self.past.pack(anchor="w")
+        def table(parent, headings, widths, rows):
+            view = ttk.Treeview(parent, columns=headings, show="headings", height=rows)
+            for name, width in zip(headings, widths):
+                view.heading(name, text=name)
+                view.column(name, width=width, minwidth=35, anchor="center")
+            view.pack(fill="x", expand=True)
+            return view
+
+        self.metrics = table(self.scores, ("正しく進んだ量", "速度", "正確率", "ミス", "完了課題"),
+                             (110, 110, 80, 65, 80), 1)
+        self.comparison = ttk.Label(self.scores)
+        self.comparison.pack(anchor="w", pady=3)
+        details = ttk.Frame(self.scores)
+        details.pack(fill="x")
+        history, errors = ttk.Frame(details), ttk.Frame(details)
+        for panel, title in ((history, "日別成績（今回を含む）"), (errors, "今回の練習ミス 上位3件")):
+            panel.pack(side="left", fill="x", expand=True, padx=2)
+            ttk.Label(panel, text=title).pack(anchor="w")
+        self.past = table(history, ("日付", "回数", "最高点"), (100, 45, 65), 3)
+        self.error_table = table(errors, ("課題", "入力", "回数"), (65, 65, 45), 3)
         actions = ttk.Frame(self.scores)
         actions.pack(anchor="w", pady=4)
         ttk.Button(actions,text="もう一度（60秒）",command=self.start).pack(side="left")
@@ -494,16 +510,17 @@ class Trainer:
         self.scores.pack(fill="both",expand=True)
         if self.win.winfo_ismapped():
             self.win.focus_set()
-        self.score_title.config(text=f"{score:,} 点")
-        self.metrics.config(text=f"{self.course.get()}　·　{self.duration} 秒\n"
-                            f"正しく進んだ量　{units} {unit}　　速度　{units*60/self.duration:.1f} {unit}/分\n"
-                            f"正確率　{accuracy:.1%}　　ミス　{self.mistakes}　　完了課題　{self.completed}\n"
-                            "スコア ＝ 正しく進んだ量 × 100 × 正確率")
-        common = "　".join(f"{a}→{b} ({n})" for (a,b),n in self.round_errors.most_common(3))
-        self.metrics.configure(text=self.metrics.cget("text")+"\n今回の練習ミス　"+(common or "なし"))
-        comparison = (f"過去最高　{prior[1]:,} 点　　過去平均　{prior[2]:,.0f} 点（{prior[0]} 回）"
-                      if prior[0] else "この条件で初めての記録です")
-        daily = self.db.execute("""SELECT day,count(*),max(score) FROM rounds
-            WHERE layout=? AND course=? AND seconds=? GROUP BY day ORDER BY day DESC LIMIT 3""",key)
-        self.past.config(text=comparison+"\n日別成績（今回を含む）\n"+
-                         "\n".join(f"{day}　{n} 回　最高 {best:,} 点" for day,n,best in daily))
+        self.score_title.config(text=f"{score:,} 点　{self.course.get()} · {self.duration} 秒")
+        for view in (self.metrics, self.past, self.error_table):
+            view.delete(*view.get_children())
+        self.metrics.insert("", "end", values=(f"{units} {unit}", f"{units*60/self.duration:.1f} {unit}/分",
+                                               f"{accuracy:.1%}", self.mistakes, self.completed))
+        self.comparison.config(text=(f"過去 {prior[0]} 回　最高 {prior[1]:,} 点　平均 {prior[2]:,.0f} 点"
+                                     if prior[0] else "この条件で初めての記録です"))
+        for day, count, best in self.db.execute("""SELECT day,count(*),max(score) FROM rounds
+                WHERE layout=? AND course=? AND seconds=? GROUP BY day ORDER BY day DESC LIMIT 3""",key):
+            self.past.insert("", "end", values=(day, count, f"{best:,}"))
+        for (expected, actual), count in self.round_errors.most_common(3):
+            self.error_table.insert("", "end", values=(expected, actual, count))
+        if not self.round_errors:
+            self.error_table.insert("", "end", values=("ミスなし", "—", 0))

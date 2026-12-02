@@ -31,7 +31,13 @@ class Coach:
         if not isinstance(saved, dict):
             saved = {}
         saved = {k:v for k,v in saved.items()
-                 if (k=="alpha" and isinstance(v,str)) or isinstance(v,bool)}
+                 if (k in ("alpha", "species", "effect") and isinstance(v,str)) or isinstance(v,bool)}
+        species = ("植物", "猫", "犬", "ペンギン")
+        effects = ("波形", "ブロック崩し", "お掃除")
+        self.species = tk.StringVar(value=saved.get("species") if saved.get("species") in species else species[0])
+        self.effect = tk.StringVar(value=saved.get("effect") if saved.get("effect") in effects else effects[0])
+        self.scene_hits = 0
+        self.scene_stamp = None
         self.recovery_since = None
         self.fade = tk.BooleanVar(value=saved.get("fade", False))
         self.rhythm = tk.BooleanVar(value=saved.get("rhythm",True))
@@ -55,12 +61,19 @@ class Coach:
         self.snapshot = None
         self.stages = {}
         for label,var in (("最前面",self.top),("クリック透過",self.click),
-                          ("卒業モード",self.fade),("ペット",self.pet),("波形",self.rhythm)):
+                          ("卒業モード",self.fade),("ペット",self.pet),("打鍵演出",self.rhythm)):
             ttk.Checkbutton(controls,text=label,variable=var,command=self.changed).pack(side="left",padx=3)
         for var,values,width in ((self.alpha,("100%","85%","70%","50%"),6),(self.mode,self.modes,14)):
             box = ttk.Combobox(controls,textvariable=var,values=values,width=width,state="readonly")
             box.pack(side="left",padx=4)
             box.bind("<<ComboboxSelected>>",self.changed)
+        options = ttk.Frame(controls.master)
+        options.pack(fill="x")
+        for label, var, choices in (("ペット", self.species, species), ("打鍵演出", self.effect, effects)):
+            ttk.Label(options, text=label).pack(side="left")
+            box = ttk.Combobox(options, textvariable=var, values=choices, width=12, state="readonly")
+            box.pack(side="left", padx=4)
+            box.bind("<<ComboboxSelected>>", self.changed)
         ttk.Label(controls.master,text="透過・トリガー解除　Ctrl + Alt + F8 を約1秒長押し").pack(anchor="w")
         self.badge = ttk.Frame(footer)
         self.sprite = tk.Canvas(self.badge,width=24,height=24,bg="#191c22",highlightthickness=0)
@@ -106,6 +119,10 @@ class Coach:
             if plain in JIS_KEYS or plain=="SPACE":
                 self.combo += 1
                 self.taps.append(stamp)
+                if self.rhythm.get() and self.effect.get() != "波形":
+                    self.scene_hits = self.scene_hits % 12 + 1
+                    self.scene_stamp = stamp
+                    self.wave_next = 0
                 while self.taps and self.taps[0]<stamp-10:
                     self.taps.popleft()
                 self.wave_active = True
@@ -118,15 +135,45 @@ class Coach:
             self.taps.popleft()
         w = self.wave
         w.delete("all")
-        points = [0,17]
-        for t in self.taps:
-            x = 143-(now-t)*36
-            if x > points[-2]+3 and x<143:
-                points.extend((x-2,17,x,3,x+2,20))
-        points.extend((145,17))
-        w.create_line(*points,fill="#8eddec",width=2)
+        if self.effect.get() == "波形":
+            points = [0,17]
+            for t in self.taps:
+                x = 143-(now-t)*36
+                if x > points[-2]+3 and x<143:
+                    points.extend((x-2,17,x,3,x+2,20))
+            points.extend((145,17))
+            w.create_line(*points,fill="#8eddec",width=2)
+        else:
+            age = now - self.scene_stamp if self.scene_stamp is not None else 1
+            self.draw_scene(age)
+            if 0 <= age < 0.24:
+                self.wave_next = now + 0.032
         self.rate.config(text=f"推定 {len(self.taps)*1.2:.0f} WPM　 {self.combo} COMBO"+(" !" if self.combo>=100 else ""))
         self.wave_active = bool(self.taps)
+
+    def draw_scene(self, age):
+        w = self.wave
+        bricks = self.effect.get() == "ブロック崩し"
+        for n in range(self.scene_hits, 12):
+            x, y = 3 + (n // 2)*22, 2 + (n % 2)*10
+            if bricks:
+                w.create_rectangle(x, y, x+19, y+7, fill=("#d89478", "#edba88")[n%2], outline="")
+                w.create_line(x+1, y+1, x+17, y+1, fill="#ffe0ad")
+            else:
+                for ox, oy in ((1, 3), (8, 1), (15, 5)):
+                    w.create_oval(x+ox, y+oy, x+ox+3, y+oy+2, fill="#bcab91", outline="")
+        if self.scene_hits and 0 <= age < 0.24:
+            n = self.scene_hits-1
+            x, y = 12+(n//2)*22, 6+(n%2)*10
+            phase = age/0.24
+            if bricks:
+                for vx, vy in ((-9,-7),(8,-5),(-5,4),(10,3)):
+                    px, py = x+vx*phase, y+vy*phase+5*phase*phase
+                    w.create_rectangle(px, py, px+3, py+2, fill="#ffe0ad", outline="")
+            else:
+                x += 14*phase-7
+                w.create_line(x, y, x+7, y-9, fill="#bd987c", width=2)
+                w.create_polygon(x,y-2,x+3,y,x+1,y+5,x-6,y+3,fill="#8eddec")
 
     def set_pet(self):
         if self.rhythm.get():
@@ -149,7 +196,8 @@ class Coach:
                                              prefix="display-",suffix=".tmp",delete=False) as out:
                 temporary = Path(out.name)
                 json.dump(dict(top=self.top.get(),alpha=self.alpha.get(),fade=self.fade.get(),
-                               pet=self.pet.get(),rhythm=self.rhythm.get()),out)
+                               pet=self.pet.get(),rhythm=self.rhythm.get(),
+                               species=self.species.get(), effect=self.effect.get()),out)
             temporary.replace(self.path)
         except OSError:
             self.ui.status.config(text="表示設定は今回の起動中のみ適用")
@@ -160,6 +208,7 @@ class Coach:
                 except OSError:
                     pass
         self.snapshot = None
+        self.next_update = self.wave_next = 0
         self.set_pet()
         self.ui.draw()
 
@@ -232,11 +281,12 @@ class Coach:
             ms,best = usage.db.execute("SELECT hidden_ms,best_ms FROM growth WHERE id=1").fetchone()
             points = hits + ms//1000
             level = sum(points >= threshold for threshold in (100,1000,5000))
-            if getattr(self,'pet_level',None) != level:
+            kind = self.species.get()
+            if getattr(self, "pet_state", None) != (kind, level):
                 self.draw_pet(level)
-                self.pet_level = level
-            cheer = ("あと少しで発芽", "今日も伸びています", "若葉が育ちました", "花が咲きました")[level]
-            self.caption.config(text=f"{('種','芽','若葉','花')[level]}　{hits:,} 打鍵 · 最長 {best//1000}秒　{cheer}")
+                self.pet_state = kind, level
+            stages = ("種","芽","若葉","花") if kind == "植物" else ("赤ちゃん","こども","若者","おとな")
+            self.caption.config(text=f"{kind} · {stages[level]}　{hits:,} 打鍵 · 最長 {best//1000}秒")
         if self.fade.get():
             rows = usage.db.execute("""SELECT pos,SUM(samples-pauses) FROM rhythm
                 WHERE layout=? AND layer=? GROUP BY pos""",(usage.layout,layer))
@@ -269,6 +319,30 @@ class Coach:
         s.delete("all")
         def rect(x,y,w,h,color):
             s.create_rectangle(x,y,x+w,y+h,fill=color,outline="")
+        kind = self.species.get()
+        if kind != "植物":
+            radius = 5 + level
+            left, right = 12-radius, 12+radius
+            color = {"猫":"#e0a879", "犬":"#bd876d", "ペンギン":"#7897ac"}[kind]
+            if kind == "猫":
+                for x in (left, right-5):
+                    s.create_polygon(x,12,x+1,4,x+6,11,fill=color)
+            elif kind == "犬":
+                for x in (left-2, right-2):
+                    rect(x,9,4,9,"#855f54")
+            else:
+                rect(left-2,14,2,5,color)
+                rect(right,14,2,5,color)
+            s.create_oval(left,8,right,20,fill=color,outline="")
+            if kind == "ペンギン":
+                s.create_oval(left+2,12,right-2,20,fill="#e1eaec",outline="")
+            for x in (9,14):
+                rect(x,12,2,2,"#20242c")
+            rect(11,15,3,2,"#f3b259" if kind=="ペンギン" else "#735147")
+            if level == 3:
+                rect(8,19,8,2,"#85d5c9")
+                rect(13,20,3,3,"#85d5c9")
+            return
         rect(6,16,12,6,"#c88766")
         rect(8,18,2,2,"#392b2d")
         rect(14,18,2,2,"#392b2d")

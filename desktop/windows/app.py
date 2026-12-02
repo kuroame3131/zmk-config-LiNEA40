@@ -75,6 +75,7 @@ class Connection:
         self.last_tick = time.time()
         self.enabled = preferences()
         self.status = "機器を検索中"
+        self.motion_until = 0
         self.timer = root.after(0, self.tick)
 
     def retire(self):
@@ -130,6 +131,8 @@ class Connection:
                     if not self.pipe.poll():
                         break
                     kind, value = self.pipe.recv()
+                    if kind == "motion":
+                        self.motion_until = now + 0.4
                     if kind == "pulse":
                         self.status = "レイヤー状態を確認中"
                     if kind in ("stage", "pulse", "layout"):
@@ -153,7 +156,7 @@ class Connection:
             self.retire()
             self.next_try = now + 4
             events.put(("offline", (str(exc) or "Bluetooth接続終了") + " · 自動再試行"))
-        self.timer = self.root.after(50, self.tick)
+        self.timer = self.root.after(12 if now < self.motion_until else 50, self.tick)
 
 
 async def follow(attempt=0, get_preferences=preferences):
@@ -718,7 +721,7 @@ class Overlay:
         if self.live and self.inertia_on.get():
             self.inertia.advance(time.monotonic())
         self.coach.tick()
-        delay = 20 if self.flash_until or (self.live and self.inertia_on.get()) else (50 if self.live else 150)
+        delay = 12 if self.inertia.stamp is not None else (20 if self.flash_until else (50 if self.live else 150))
         self.root.after(delay, self.poll)
 
     def record_failed(self, exc):
