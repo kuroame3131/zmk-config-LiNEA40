@@ -146,7 +146,7 @@ class UsageWindow:
         views.pack(fill="x")
         self.view = tk.StringVar(value="ヒートマップ")
         for title in ("ヒートマップ", "変更前後", "レイヤー別上位", "練習ミス", "修正候補"):
-            ttk.Radiobutton(views, text=title, variable=self.view, value=title,
+            ttk.Radiobutton(views, style="Tab.TRadiobutton", text=title, variable=self.view, value=title,
                             command=self.draw).pack(side="left", padx=(0,8))
         self.baseline = ttk.Combobox(views, state="readonly", width=23)
         self.baseline.bind("<<ComboboxSelected>>", lambda _: self.draw())
@@ -165,12 +165,20 @@ class UsageWindow:
         self.period.bind("<<ComboboxSelected>>", lambda _: self.draw())
         self.summary = ttk.Label(self.win, padding=5)
         self.summary.pack(side="bottom")
-        self.canvas = tk.Canvas(self.win, bg="#182326", highlightthickness=0)
+        self.canvas = tk.Canvas(self.win, bg="#191c22", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True)
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.refresh()
 
     def refresh(self):
+        # total_changes covers this connection; data_version covers other writers.
+        db = self.usage.db
+        version = (db.total_changes, db.execute("PRAGMA data_version").fetchone()[0],
+                   self.usage.layout, date.today())
+        self.timer = self.win.after(1000, self.refresh)
+        if getattr(self, "version", None) == version:
+            return
+        self.version = version
         ids = [row[0] for row in self.usage.db.execute("SELECT id FROM layouts ORDER BY rowid DESC")]
         if ids != self.ids or getattr(self, "current_layout", None) != self.usage.layout:
             selected = self.ids[self.layout.current()] if self.ids else self.usage.layout
@@ -181,7 +189,6 @@ class UsageWindow:
                 self.layout.current(ids.index(selected) if selected in ids else 0)
                 self.set_model()
         self.draw()
-        self.timer = self.win.after(1000, self.refresh)
 
     def close(self):
         self.win.after_cancel(self.timer)

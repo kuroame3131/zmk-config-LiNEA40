@@ -382,6 +382,33 @@ def rotary(model, active):
     return ["割当なし", "割当なし"]
 
 
+def apply_theme(root):
+    style = ttk.Style(root)
+    style.theme_use("clam")
+    bg, panel, edge = "#191c22", "#282d36", "#414955"
+    ink, muted, accent = "#eef2f6", "#b3bdca", "#8eddec"
+    style.configure(".", background=bg, foreground=ink, font=("Yu Gothic UI", 9),
+                    bordercolor=edge, lightcolor=bg, darkcolor=bg, focuscolor=accent)
+    style.configure("TButton", background=panel, padding=(10, 4), relief="flat")
+    style.map("TButton", background=[("pressed", "#374956"), ("active", "#353e49")],
+              foreground=[("disabled", "#929aa6")])
+    style.configure("Nav.TButton", foreground=accent)
+    style.configure("TCheckbutton", indicatorbackground=panel, padding=3)
+    style.map("TCheckbutton", background=[("active", bg)],
+              indicatorbackground=[("selected", "#368297")], foreground=[("disabled", muted)])
+    style.configure("TCombobox", arrowsize=12, padding=3, arrowcolor=ink, background=panel)
+    style.map("TCombobox", fieldbackground=[("readonly", panel), ("disabled", bg)],
+              foreground=[("readonly", ink), ("disabled", muted)],
+              selectbackground=[("readonly", panel)], selectforeground=[("readonly", ink)])
+    root.option_add("*TCombobox*Listbox.background", panel)
+    root.option_add("*TCombobox*Listbox.foreground", ink)
+    root.option_add("*TCombobox*Listbox.selectBackground", "#305564")
+    style.layout("Tab.TRadiobutton", style.layout("Toolbutton"))
+    style.configure("Tab.TRadiobutton", padding=(7,4), background=bg, foreground=muted)
+    style.map("Tab.TRadiobutton", background=[("selected", "#29404a"), ("active", panel)],
+              foreground=[("selected", accent)])
+
+
 class Overlay:
     def __init__(self, root):
         self.root = root
@@ -394,32 +421,40 @@ class Overlay:
         self.mask = 1
         self.live = False
         self.inertia = Inertia()
+        apply_theme(root)
         root.title("LiNEA40  ·  Layer Monitor")
         root.attributes("-topmost", True)
-        root.configure(bg="#182326")
+        root.configure(bg="#191c22")
         root.geometry("1040x365+40+50")
         root.minsize(720, 300)
-        bar = tk.Frame(root, bg="#182326")
+        bar = tk.Frame(root, bg="#191c22")
         bar.pack(fill="x", padx=12, pady=(8, 2))
-        tk.Label(bar, text="LiNEA40", fg="#c9efe5", bg="#182326",
+        tk.Label(bar, text="LiNEA40", fg="#f3f5f8", bg="#191c22",
                  font=("Segoe UI", 13, "bold")).pack(side="left")
         self.choice = ttk.Combobox(bar, state="readonly", width=17)
         self.choice.pack(side="left", padx=12)
         self.choice.bind("<<ComboboxSelected>>", lambda _: self.draw())
-        self.status = tk.Label(bar, text="接続を確認中", fg="#bcd0cb", bg="#182326", anchor="w")
+        self.status = tk.Label(bar, text="接続を確認中", fg="#bcd0cb", bg="#191c22", anchor="w", font=("Yu Gothic UI", 11, "bold"))
         self.status.pack(side="left", fill="x", expand=True)
+        settings = ttk.Frame(root, padding=(12,2))
+        def toggle_settings():
+            if settings.winfo_manager():
+                settings.pack_forget()
+            else:
+                settings.pack(after=bar, fill="x")
+        ttk.Button(bar, text="⚙  設定", command=toggle_settings).pack(side="right")
         self.show_keys = tk.BooleanVar(value=True)
-        self.key_toggle = ttk.Checkbutton(bar, text="押下表示", variable=self.show_keys,
+        self.key_toggle = ttk.Checkbutton(settings, text="押下表示", variable=self.show_keys,
                                           command=self.toggle_keys)
         self.key_toggle.pack(side="right", padx=4)
         self.inertia_on = tk.BooleanVar(value=False)
-        self.inertia_toggle = ttk.Checkbutton(bar, text="慣性", variable=self.inertia_on,
+        self.inertia_toggle = ttk.Checkbutton(settings, text="慣性", variable=self.inertia_on,
                                               command=self.toggle_inertia, state="disabled")
         self.inertia_toggle.pack(side="right", padx=4)
-        ttk.Button(bar, text="再接続", command=lambda: self.connection.reconnect()).pack(side="right", padx=4)
+        ttk.Button(settings, text="↻  再接続", command=lambda: self.connection.reconnect()).pack(side="right", padx=4)
         self.show_combos = tk.BooleanVar(value=True)
-        ttk.Checkbutton(bar, text="コンボ", variable=self.show_combos, command=self.draw).pack(side="right")
-        footer = tk.Frame(root, bg="#182326")
+        ttk.Checkbutton(settings, text="コンボ", variable=self.show_combos, command=self.draw).pack(side="right")
+        footer = tk.Frame(root, bg="#191c22")
         footer.pack(side="bottom", fill="x", padx=12, pady=(0,4))
         self.stats_window = None
         self.trainer = None
@@ -427,9 +462,9 @@ class Overlay:
         self.record_toggle = ttk.Checkbutton(footer, text="記録（接続待ち）", variable=self.recording,
                                              command=self.toggle_recording)
         self.record_toggle.pack(side="left")
-        self.stats_button = ttk.Button(footer, text="キー使用統計 (F7)", command=self.open_stats)
+        self.stats_button = ttk.Button(footer, style="Nav.TButton", text="▥  キー使用統計  F7", command=self.open_stats)
         self.stats_button.pack(side="left", padx=6)
-        self.trainer_button = ttk.Button(footer, text="タイピング練習 (F6)", command=self.toggle_trainer)
+        self.trainer_button = ttk.Button(footer, style="Nav.TButton", text="⌨  タイピング練習  F6", command=self.toggle_trainer)
         self.trainer_button.pack(side="left")
         root.bind("<F6>", self.toggle_trainer)
         root.bind("<F7>", self.open_stats)
@@ -443,9 +478,9 @@ class Overlay:
             self.recording.set(False)
             self.record_toggle.configure(state="disabled", text=f"記録を開始できません（{exc}）")
             self.stats_button.configure(state="disabled")
-        self.detail = tk.Label(footer, bg="#182326", fg="#aee1d3", font=("Yu Gothic UI", 10))
+        self.detail = tk.Label(footer, bg="#191c22", fg="#aee1d3", font=("Yu Gothic UI", 10))
         self.detail.pack(side="left", expand=True)
-        self.canvas = tk.Canvas(root, bg="#182326", highlightthickness=0)
+        self.canvas = tk.Canvas(root, bg="#191c22", highlightthickness=0)
         self.canvas.pack(fill="both", expand=True, padx=9, pady=7)
         self.canvas.bind("<Configure>", lambda _: self.draw())
         self.choices()
@@ -504,8 +539,8 @@ class Overlay:
             expanded = min(limit, original_height+height)
             y = max(0, min(root.winfo_y(), root.winfo_screenheight()-expanded-70))
             root.geometry(f"{width}x{expanded}+{root.winfo_x()}+{y}")
-        self.trainer_button.configure(text="練習を閉じる (F6)" if name=="trainer" else "タイピング練習 (F6)")
-        self.stats_button.configure(text="統計を閉じる (F7)" if name=="stats" else "キー使用統計 (F7)")
+        self.trainer_button.configure(text="練習を閉じる (F6)" if name=="trainer" else "⌨  タイピング練習  F6")
+        self.stats_button.configure(text="統計を閉じる (F7)" if name=="stats" else "▥  キー使用統計  F7")
         if name == "trainer" and self.trainer.started is not None:
             self.trainer.entry.focus_set()
         else:
@@ -523,8 +558,8 @@ class Overlay:
             if self.root.state() == "normal" and self.monitor_geometry:
                 self.root.geometry(self.monitor_geometry)
         self.panel = None
-        self.trainer_button.configure(text="タイピング練習 (F6)")
-        self.stats_button.configure(text="キー使用統計 (F7)")
+        self.trainer_button.configure(text="⌨  タイピング練習  F6")
+        self.stats_button.configure(text="▥  キー使用統計  F7")
 
     def close(self):
         self.close_panels()
@@ -645,10 +680,12 @@ class Overlay:
             changed = True
         if changed:
             self.draw()
-        self.paint_keys()
+        if self.flash_until or self.paint_mask != self.pressed:
+            self.paint_keys()
         if self.live and self.inertia_on.get():
             self.inertia.advance(time.monotonic())
-        self.root.after(20, self.poll)
+        delay = 20 if self.flash_until or (self.live and self.inertia_on.get()) else (50 if self.live else 150)
+        self.root.after(delay, self.poll)
 
     def record_failed(self, exc):
         self.recording.set(False)
@@ -688,9 +725,9 @@ class Overlay:
             key = layers[source][1][idx]
             native = source == active[0] and key != "none"
             x1,y1,x2,y2 = x*sx+2,y*sy+2,(x+w)*sx-2,(y+h)*sy-2
-            shape = c.create_rectangle(x1,y1,x2,y2, fill="#274746" if native else "#253033",
-                               outline="#477370" if native else "#344144")
-            self.key_shapes[idx] = (shape, "#274746" if native else "#253033")
+            shape = c.create_rectangle(x1,y1,x2,y2, fill="#2b3039" if native else "#20242b",
+                               outline="#48515e" if native else "#323841")
+            self.key_shapes[idx] = (shape, "#2b3039" if native else "#20242b")
             label = caption(key, layers)
             if idx == 33:
                 if turns:
@@ -701,7 +738,7 @@ class Overlay:
                     label += "\n押す " + caption(key, layers).replace("\n", " / ")
             size = max(7, min(12, int((x2-x1)*1.32/max(4,max(map(len,label.splitlines()))))))
             c.create_text((x1+x2)/2,(y1+y2)/2,text=label,justify="center",
-                          fill="#e7f6ef" if native else "#9aaca7", font=("Segoe UI",size))
+                          fill="#f5f7fa" if native else "#aeb7c3", font=("Segoe UI",size))
 
         if self.show_combos.get():
             self.draw_combos(active[0], pos, sx, sy)
@@ -711,7 +748,7 @@ class Overlay:
         modes = self.model.get("trackball") or []
         label = modes[active[0]] if active[0] < len(modes) else "ボール\n情報なし"
         c.create_oval(cx-radius, cy-radius, cx+radius, cy+radius,
-                      fill="#1c3939", outline="#70bdae", width=2)
+                      fill="#202e37", outline="#6ba6b4", width=2)
         c.create_text(cx, cy, text=label, justify="center", fill="#dbf6ef",
                       font=("Yu Gothic UI", max(7, min(11, int(radius/2.7))), "bold"))
         self.paint_keys()
@@ -739,7 +776,7 @@ class Overlay:
             entry = self.key_shapes.get(bit.bit_length()-1)
             if entry:
                 shape, normal = entry
-                self.canvas.itemconfigure(shape, fill="#aa6333" if mask & bit else normal)
+                self.canvas.itemconfigure(shape, fill="#216779" if mask & bit else normal)
             changed ^= bit
         self.paint_mask = mask
 
@@ -776,7 +813,7 @@ class Overlay:
         for pos in positions:
             item = self.key_shapes.get(pos)
             if item:
-                self.canvas.itemconfigure(item[0], outline="#f6ce79" if on else "#477370",
+                self.canvas.itemconfigure(item[0], outline="#f6ce79" if on else "#48515e",
                                           width=3 if on else 1)
 
 

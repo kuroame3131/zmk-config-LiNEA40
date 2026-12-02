@@ -134,18 +134,21 @@ class Trainer:
         self.course.bind("<<ComboboxSelected>>", lambda _: self.select())
         self.heading = ttk.Label(frame, padding=(0,6))
         self.heading.pack(anchor="w")
-        self.prompt = tk.Text(frame, height=3, wrap="word", font=("Yu Gothic UI",12),
-                              bg="#203336", fg="#edfaf6", padx=8,pady=6, state="disabled")
+        self.prompt = tk.Text(frame, height=3, wrap="word", font=("Yu Gothic UI",15),
+                              relief="flat", bg="#242932", fg="#f5f6f8", padx=8,pady=6, state="disabled")
         self.prompt.pack(fill="both",expand=True)
         self.prompt.bind("<Configure>", self.follow_target)
         self.prompt.bind("<Map>", self.follow_target)
-        self.prompt.tag_configure("done", foreground="#80bcb0")
+        self.prompt.tag_configure("current", underline=True, foreground="#a7e7f2")
+        self.prompt.tag_configure("done", foreground="#96a6b7")
         self.prompt.tag_configure("error", foreground="#ffffff",background="#aa373d",underline=True)
-        self.preview = ttk.Label(frame, foreground="#63777a",wraplength=720,padding=(0,4))
+        self.preview = ttk.Label(frame, foreground="#a3adbc",wraplength=720,padding=(0,4))
         self.preview.pack(anchor="w")
         self.tip = ttk.Label(frame, wraplength=730, padding=(0,6))
         self.tip.pack(anchor="w")
-        self.entry = tk.Text(frame,height=2,wrap="word",font=("Yu Gothic UI",12),undo=True)
+        self.entry = tk.Text(frame,height=2,wrap="word",font=("Yu Gothic UI",12),undo=True,
+                             bg="#22262e", fg="#edf2f5", insertbackground="#92deec",
+                             relief="flat", padx=8, pady=4)
         self.entry.pack(fill="both",expand=True)
         self.entry.tag_configure("error", foreground="#ffffff",background="#aa373d",underline=True)
         self.entry.bind("<<Modified>>", self.edited)
@@ -326,6 +329,8 @@ class Trainer:
         if hasattr(self, "target"):
             index = (f"{self.step+1}.0" if isinstance(self.target,list)
                      else f"1.0+{self.prefix}c")
+            self.prompt.tag_remove("current", "1.0", "end")
+            self.prompt.tag_add("current", index, index+"+1c")
             self.prompt.see(index)
 
     def record_errors(self, pairs):
