@@ -19,6 +19,8 @@ user.SetWindowLongW.argtypes = [wintypes.HWND, ctypes.c_int, wintypes.LONG]
 
 
 class Coach:
+    recovery_keys = ((17, "Ctrl"), (18, "Alt"), (119, "F8"))
+    recovery_seconds = 1
     modes = ("常時表示", "修飾キー長押し", "画面左端")
 
     def __init__(self, ui, controls, footer):
@@ -78,7 +80,13 @@ class Coach:
             box.bind("<<ComboboxSelected>>", self.select_effect if var is self.effect else self.changed)
         ttk.Button(options, text="育て直す", command=self.restart_pet,
                    state="normal" if self.ui.usage else "disabled").pack(side="left", padx=4)
-        ttk.Label(controls.master,text="透過・トリガー解除　Ctrl + Alt + F8 を約1秒長押し").pack(anchor="w")
+        shortcut = " + ".join(label for _,label in self.recovery_keys)
+        instruction = f"{shortcut} を{self.recovery_seconds}秒長押しで解除"
+        ttk.Label(controls.master,text="透過・トリガー設定　"+instruction).pack(anchor="w")
+        self.footer = footer
+        self.recovery_hint = ttk.Label(footer.master,text="クリック透過中　｜　"+instruction,
+                                       foreground="#ffda98",padding=(10,2))
+        self.hint_until = 0
         self.badge = ttk.Frame(footer)
         self.sprite = tk.Canvas(self.badge,width=24,height=24,bg="#191c22",highlightthickness=0)
         self.sprite.pack(side="left")
@@ -250,10 +258,10 @@ class Coach:
     def display(self,now):
         ui = self.ui
         special = self.click.get() or self.mode.get()!=self.modes[0]
-        if special and all(user.GetAsyncKeyState(k)&0x8000 for k in (17,18,119)):
+        if special and all(user.GetAsyncKeyState(k)&0x8000 for k,_ in self.recovery_keys):
             if self.recovery_since is None:
                 self.recovery_since = now
-            elif now-self.recovery_since >= 1:
+            elif now-self.recovery_since >= self.recovery_seconds:
                 self.click.set(False)
                 self.mode.set(self.modes[0])
         else:
@@ -278,9 +286,16 @@ class Coach:
             inside = (self.root.winfo_rootx() <= x < self.root.winfo_rootx()+self.root.winfo_width()
                       and self.root.winfo_rooty() <= y < self.root.winfo_rooty()+self.root.winfo_height())
             show |= now < self.linger or (not self.hidden and inside)
-        hidden = not show
-        state = (hidden, self.click.get() and not editing, self.alpha.get(), self.top.get())
+        active = self.click.get() and not editing
+        if active and (self.style_state is None or not self.style_state[1]):
+            self.hint_until = now + 4
+        hidden = not (show or (active and now < self.hint_until))
+        state = (hidden, active, self.alpha.get(), self.top.get())
         if state != self.style_state:
+            if active:
+                self.recovery_hint.pack(side="bottom",before=self.footer,fill="x")
+            else:
+                self.recovery_hint.pack_forget()
             if ui.usage and hidden != self.hidden:
                 ui.usage.blind_since = None
             self.hidden = hidden
