@@ -54,7 +54,7 @@ BT_GATT_SERVICE_DEFINE(linea_overlay, BT_GATT_PRIMARY_SERVICE(UUID(0)),
     BT_GATT_CHARACTERISTIC(UUID(4), BT_GATT_CHRC_NOTIFY, BT_GATT_PERM_NONE, NULL, NULL, NULL),
     BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT));
 
-/* Called only by the K+L wheel mapping, before host resolution scaling. */
+/* The desktop inertia protocol uses 16 units per standard wheel tick. */
 static int observe_scroll(const struct device *dev, struct input_event *evt,
                           uint32_t p1, uint32_t p2, struct zmk_input_processor_state *state) {
     static int dx, dy;
@@ -65,8 +65,8 @@ static int observe_scroll(const struct device *dev, struct input_event *evt,
     uint32_t now = k_uptime_get_32();
     if (now - last_event > 80) dx = dy = 0;
     last_event = now;
-    if (evt->code == INPUT_REL_HWHEEL) dx += evt->value;
-    else dy += evt->value;
+    if (evt->code == INPUT_REL_HWHEEL) dx += 16 * evt->value;
+    else dy += 16 * evt->value;
     if (!evt->sync || now - last < 24) return ZMK_INPUT_PROC_CONTINUE;
     last = now;
     if ((dx || dy) && zmk_endpoints_selected().transport == ZMK_TRANSPORT_BLE) {

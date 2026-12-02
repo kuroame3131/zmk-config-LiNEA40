@@ -53,13 +53,6 @@
             compatible = "linea40,scroll-observer";
             #input-processor-cells = <0>;
         };
-        ball_scroll_scaler: ball_scroll_scaler {
-            compatible = "zmk,input-processor-scaler";
-            #input-processor-cells = <2>;
-            type = <INPUT_EV_REL>;
-            codes = <INPUT_REL_WHEEL INPUT_REL_HWHEEL>;
-            track-remainders;
-        };
         zip_wheel_scaler: zip_wheel_scaler {
             compatible = "zmk,input-processor-scaler";
             #input-processor-cells = <2>;
@@ -71,31 +64,21 @@
 };
 
 &msc_input_listener {
-    // Encoder wheel distance in high-resolution units, independent of the ball.
-    input-processors = <&zip_scroll_scaler 2 1>;
     fine_scroll {
         layers = <SYMBOL>;
-        input-processors = <&zip_scroll_scaler 1 1>;
-    };
-    number_scroll {
-        layers = <NUMBER>;
-        input-processors = <&zip_scroll_scaler 4 1>;
+        input-processors = <&zip_wheel_scaler 1 2>;
     };
     speed_up {
         layers = <ACTION>;
-        input-processors = <&zip_wheel_scaler 3 1>, <&zip_scroll_scaler 4 1>;
+        input-processors = <&zip_wheel_scaler 3 1>;
     };
 };
 
 &trackball_listener {
-    // The PMW3610 emits whole wheel ticks on SETTING. SCROLL overrides this path.
-    input-processors = <&zip_scroll_scaler 16 1>;
     scroller {
         layers = <SCROLL>;
-        input-processors =
-            <&zip_xy_transform INPUT_TRANSFORM_Y_INVERT>,
-            // Keep fractional movement on both axes, including for inertia notifications.
-            <&zip_xy_to_scroll_mapper>, <&ball_scroll_scaler 1 4>, <&overlay_scroll>;
+        // The PMW3610 already emits wheel ticks in its native scroll mode.
+        input-processors = <&overlay_scroll>;
     };
 };
 
