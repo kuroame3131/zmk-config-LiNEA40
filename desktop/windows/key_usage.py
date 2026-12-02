@@ -72,11 +72,12 @@ class KeyUsage:
             self.db.executemany("""INSERT INTO counts VALUES (?,?,?,?,1)
                 ON CONFLICT(layout,day,layer,pos) DO UPDATE SET hits=hits+1""", rows)
 
-    def totals(self, layout, layer, days):
-        since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
+    def totals(self, layout, layer, days, end=None):
+        end = end or date.today()
+        since = (end-timedelta(days=days-1)).isoformat() if days else ""
         return dict(self.db.execute("""SELECT pos,SUM(hits) FROM counts
-            WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY pos""",
-                                    (layout, since, layer, layer)))
+            WHERE layout=? AND day BETWEEN ? AND ? AND (?<0 OR layer=?) GROUP BY pos""",
+                                    (layout, since, end.isoformat(), layer, layer)))
 
 
 class UsageWindow:
@@ -85,6 +86,14 @@ class UsageWindow:
         self.win = ttk.Frame(root)
         bar = ttk.Frame(self.win, padding=6)
         bar.pack(fill="x")
+        views = ttk.Frame(self.win, padding=(6, 0))
+        views.pack(fill="x")
+        self.view = tk.StringVar(value="ヒートマップ")
+        for title in ("ヒートマップ", "変更前後", "レイヤー別上位"):
+            ttk.Radiobutton(views, text=title, variable=self.view, value=title,
+                            command=self.draw).pack(side="left", padx=(0,8))
+        self.baseline = ttk.Combobox(views, state="readonly", width=23)
+        self.baseline.bind("<<ComboboxSelected>>", lambda _: self.draw())
         self.selectors = []
         for label, width in (("配列", 21), ("レイヤー", 16), ("期間", 11)):
             ttk.Label(bar, text=label).pack(side="left")
@@ -124,18 +133,39 @@ class UsageWindow:
 
     def set_model(self):
         key = self.ids[self.layout.current()]
+        self.before_ids = [i for i in self.ids if i != key]
+        self.baseline["values"] = ["同じ配列の直前期間"] + ["旧配列 " + i[:8] + "（全期間）" for i in self.before_ids]
+        previous = self.ids.index(key) + 1
+        self.baseline.current(1 + self.before_ids.index(self.ids[previous]) if previous < len(self.ids) else 0)
         self.model = json.loads(self.usage.db.execute("SELECT model FROM layouts WHERE id=?", (key,)).fetchone()[0])
         self.layer["values"] = ["全レイヤー"] + [self.name(n) for n, _ in self.model["layers"]]
         self.layer.current(0)
         self.draw()
 
     def draw(self):
+        compare = self.view.get() == "変更前後"
+        if compare:
+            self.baseline.pack(side="left")
+        else:
+            self.baseline.pack_forget()
+        self.canvas.delete("all")
         if not self.ids:
             self.summary.configure(text="接続後に集計した配列がここに表示されます")
             return
         model = self.model
         layer = self.layer.current()-1
         totals = self.usage.totals(self.ids[self.layout.current()], layer, (1,7,0)[self.period.current()])
+        if compare:
+            self.draw_change(model, layer, totals)
+            return
+        if self.view.get() == "レイヤー別上位":
+            ranked = sorted(totals, key=lambda pos: (-totals[pos], pos))[:8]
+            total = sum(totals.values())
+            rows = [(f"#{i+1}  {self.key_label(model, layer, i)}", totals[i],
+                     f"{totals[i]:,} 回   {totals[i]/total:.1%}") for i in ranked]
+            self.bars(rows, False)
+            self.summary.configure(text=f"{self.layer.get()}　打鍵数の上位8位置　｜　合計 {total:,} 回")
+            return
         peak = max(totals.values(), default=1)
         pos = model["positions"]
         c = self.canvas
@@ -155,3 +185,76 @@ class UsageWindow:
             c.create_text((x+w/2)*sx,(y+h/2)*sy,text=f"{label}\n{hits:,} 回",
                           justify="center",fill="white",font=("Yu Gothic UI",9))
         self.summary.configure(text=f"合計 {sum(totals.values()):,} 回　｜　濃いオレンジほど使用頻度が高い　｜　同時押しは物理キーごとに集計")
+
+    def key_label(self, model, layer, pos):
+        layers = model["layers"]
+        key = layers[max(layer, 0)][1][pos]
+        if key == "trans":
+            key = layers[0][1][pos]
+        return self.caption(key, layers).replace("\n", " ")
+
+    def draw_change(self, model, layer, after):
+        days = (1, 7, 0)[self.period.current()]
+        selected = self.baseline.current()
+        key = self.ids[self.layout.current()]
+        old, old_layer = model, layer
+        if selected > 0:
+            prior = self.before_ids[selected-1]
+            old = json.loads(self.usage.db.execute("SELECT model FROM layouts WHERE id=?", (prior,)).fetchone()[0])
+            if layer >= 0:
+                names = [name for name, keys in old["layers"]]
+                current_name = model["layers"][layer][0]
+                if current_name not in names:
+                    self.summary.configure(text="旧配列には選択中のレイヤーがありません")
+                    return
+                old_layer = names.index(current_name)
+            before = self.usage.totals(prior, old_layer, 0)
+        else:
+            if not days:
+                self.summary.configure(text="直前期間と比べるには「今日」か「直近7日」を選んでください")
+                return
+            before = self.usage.totals(key, layer, days, date.today()-timedelta(days=days))
+        n_before, n_after = sum(before.values()), sum(after.values())
+        sample = f"変更前 {n_before:,} 回 → 変更後 {n_after:,} 回"
+        if not n_before or not n_after:
+            self.summary.configure(text=sample+"　｜　両方の期間に打鍵記録があると比較できます")
+            return
+        # Physical coordinates identify the same switch even when binding order changes.
+        old_positions = {tuple(p): i for i,p in enumerate(old["positions"])}
+        new_positions = {tuple(p): i for i,p in enumerate(model["positions"])}
+        rows = []
+        for location in sorted(old_positions.keys() | new_positions.keys()):
+            i, j = old_positions.get(location), new_positions.get(location)
+            b, a = before.get(i,0), after.get(j,0)
+            delta = 1000 * (a*n_before - b*n_after) / (n_before*n_after)
+            if not delta:
+                continue
+            old_key = self.key_label(old, old_layer, i) if i is not None else "—"
+            new_key = self.key_label(model, layer, j) if j is not None else "—"
+            label = old_key if old_key == new_key else f"{old_key} → {new_key}"
+            pos = j if j is not None else i
+            rows.append((f"#{pos+1}  {label}", delta, f"{delta:+.1f}    {b:,} → {a:,} 回"))
+        rows.sort(key=lambda row: -abs(row[1]))
+        self.bars(rows[:8], True)
+        self.summary.configure(text=sample+"　｜　1,000打鍵あたりの差　左＝減少　右＝増加")
+
+    def bars(self, rows, diverging):
+        c = self.canvas
+        w,h = c.winfo_width(),c.winfo_height()
+        if not rows:
+            c.create_text(w/2,h/2,text="使用割合に差がありません" if diverging else "この条件の打鍵記録はありません",
+                          fill="#c9d9d8")
+            return
+        left = min(230, w*0.28)
+        right = w-min(200, w*0.3)
+        zero = (left+right)/2 if diverging else left
+        scale = (right-zero)/max(abs(value) for _,value,_ in rows)
+        step = max(1, min(29, (h-8)/len(rows)))
+        c.create_line(zero, 4, zero, 4+step*len(rows), fill="#819795")
+        for n,(label,value,detail) in enumerate(rows):
+            y = 4+(n+0.5)*step
+            c.create_text(9,y,text=label,anchor="w",fill="#edf6f4")
+            x = zero + value*scale
+            c.create_rectangle(min(zero,x),y-step*.25,max(zero,x),y+step*.25,
+                               fill="#e3a365" if value<0 else "#73c7b7",outline="")
+            c.create_text(w-9,y,text=detail,anchor="e",fill="#edf6f4")
