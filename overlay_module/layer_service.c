@@ -1,4 +1,6 @@
 #include <zephyr/bluetooth/gatt.h>
+#include <zephyr/kernel.h>
+#include <string.h>
 #include <zephyr/sys/byteorder.h>
 #include <zmk/ble.h>
 #include <zmk/events/position_state_changed.h>
@@ -54,6 +56,48 @@ BT_GATT_SERVICE_DEFINE(linea_overlay, BT_GATT_PRIMARY_SERVICE(UUID(0)),
     BT_GATT_CHARACTERISTIC(UUID(4), BT_GATT_CHRC_NOTIFY, BT_GATT_PERM_NONE, NULL, NULL, NULL),
     BT_GATT_CCC(NULL, BT_GATT_PERM_READ_ENCRYPT | BT_GATT_PERM_WRITE_ENCRYPT));
 
+/* Display traffic must never wait for an ATT buffer in the input/report path.
+ * Snapshots can be lost under load: the monitor periodically reads keys/layers.
+ * Scroll telemetry is optional and old motion must not be replayed. */
+struct overlay_update {
+    const struct bt_gatt_attr *attr;
+    uint32_t created;
+    uint8_t profile, len, data[9];
+};
+
+K_MSGQ_DEFINE(overlay_updates, sizeof(struct overlay_update), 12, 4);
+
+static void queue_update(const struct bt_gatt_attr *attr, const uint8_t *data, uint8_t len) {
+    struct overlay_update update = {
+        .attr = attr, .created = k_uptime_get_32(),
+        .profile = zmk_ble_active_profile_index(), .len = len,
+    };
+    memcpy(update.data, data, len);
+    (void)k_msgq_put(&overlay_updates, &update, K_NO_WAIT);
+}
+
+static void notify_worker(void *unused1, void *unused2, void *unused3) {
+    struct overlay_update update;
+    for (;;) {
+        k_msgq_get(&overlay_updates, &update, K_FOREVER);
+        if (k_uptime_get_32() - update.created > 80 ||
+            update.profile != zmk_ble_active_profile_index()) {
+            continue;
+        }
+        struct bt_conn *conn = zmk_ble_active_profile_conn();
+        if (conn) {
+            if (zmk_ble_profile_index(bt_conn_get_dst(conn)) == update.profile &&
+                bt_gatt_is_subscribed(conn, update.attr, BT_GATT_CCC_NOTIFY)) {
+                bt_gatt_notify(conn, update.attr, update.data, update.len);
+            }
+            bt_conn_unref(conn);
+        }
+    }
+}
+
+K_THREAD_DEFINE(overlay_tx, CONFIG_ZMK_BLE_THREAD_STACK_SIZE, notify_worker, NULL, NULL, NULL,
+                K_PRIO_PREEMPT(CONFIG_NUM_PREEMPT_PRIORITIES - 1), 0, 0);
+
 /* The desktop inertia protocol uses 16 units per standard wheel tick. */
 static int observe_scroll(const struct device *dev, struct input_event *evt,
                           uint32_t p1, uint32_t p2, struct zmk_input_processor_state *state) {
@@ -70,19 +114,12 @@ static int observe_scroll(const struct device *dev, struct input_event *evt,
     if (!evt->sync || now - last < 24) return ZMK_INPUT_PROC_CONTINUE;
     last = now;
     if ((dx || dy) && zmk_endpoints_selected().transport == ZMK_TRANSPORT_BLE) {
-        struct bt_conn *conn = zmk_ble_active_profile_conn();
-        if (conn) {
-            const struct bt_gatt_attr *attr = &linea_overlay.attrs[linea_overlay.attr_count - 2];
-            if (bt_gatt_is_subscribed(conn, attr, BT_GATT_CCC_NOTIFY)) {
-                uint8_t packet[9];
-                sys_put_le32(now, packet);
-                sys_put_le16(CLAMP(dx, -32767, 32767), packet + 4);
-                sys_put_le16(CLAMP(dy, -32767, 32767), packet + 6);
-                packet[8] = zmk_keymap_highest_layer_active();
-                bt_gatt_notify(conn, attr, packet, sizeof(packet));
-            }
-            bt_conn_unref(conn);
-        }
+        uint8_t packet[9];
+        sys_put_le32(now, packet);
+        sys_put_le16(CLAMP(dx, -32767, 32767), packet + 4);
+        sys_put_le16(CLAMP(dy, -32767, 32767), packet + 6);
+        packet[8] = zmk_keymap_highest_layer_active();
+        queue_update(&linea_overlay.attrs[linea_overlay.attr_count - 2], packet, sizeof(packet));
     }
     dx = dy = 0;
     return ZMK_INPUT_PROC_CONTINUE;
@@ -104,13 +141,7 @@ int __wrap_zmk_event_manager_raise(zmk_event_t *event) {
         pressed = p->state ? (pressed | bit) : (pressed & ~bit);
         sys_put_le64(pressed, state);
         k_spin_unlock(&pressed_lock, lock);
-        struct bt_conn *conn = zmk_ble_active_profile_conn();
-        if (conn) {
-            const struct bt_gatt_attr *attr = &linea_overlay.attrs[linea_overlay.attr_count - 5];
-            if (bt_gatt_is_subscribed(conn, attr, BT_GATT_CCC_NOTIFY))
-                bt_gatt_notify(conn, attr, state, sizeof(state));
-            bt_conn_unref(conn);
-        }
+        queue_update(&linea_overlay.attrs[linea_overlay.attr_count - 5], state, sizeof(state));
     }
     return __real_zmk_event_manager_raise(event);
 }
@@ -118,7 +149,7 @@ int __wrap_zmk_event_manager_raise(zmk_event_t *event) {
 static int layer_changed(const zmk_event_t *event) {
     uint8_t state[4];
     sys_put_le32(zmk_keymap_layer_state() | BIT(zmk_keymap_layer_default()), state);
-    bt_gatt_notify(NULL, &linea_overlay.attrs[2], state, sizeof(state));
+    queue_update(&linea_overlay.attrs[2], state, sizeof(state));
     return ZMK_EV_EVENT_BUBBLE;
 }
 ZMK_LISTENER(linea_overlay_listener, layer_changed);
