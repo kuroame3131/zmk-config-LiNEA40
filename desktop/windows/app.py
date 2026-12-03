@@ -182,8 +182,13 @@ async def follow(attempt=0, get_preferences=preferences):
 
     async def read(characteristic):
         label = {LAYOUT: "配列", STATE: "レイヤー", KEYS: "押下状態"}[characteristic.uuid]
-        result = require(await characteristic.read_value_with_cache_mode_async(uncached),
-                         f"{label}の読み取り (0x{characteristic.attribute_handle:04X})")
+        result = await characteristic.read_value_with_cache_mode_async(uncached)
+        # The firmware deliberately refuses key snapshots from an inactive host.
+        # Preserve its existing GATT session instead of rediscovering every service.
+        if (characteristic.uuid == KEYS and result.status == GattCommunicationStatus.PROTOCOL_ERROR
+                and result.protocol_error == 0x08):  # ATT insufficient authorization
+            return None
+        require(result, f"{label}の読み取り (0x{characteristic.attribute_handle:04X})")
         return bytes(result.value)
 
     while True:
@@ -255,6 +260,7 @@ async def follow(attempt=0, get_preferences=preferences):
 
             events.put(("key_status", "対応" if keys is not None else "右手FW更新"))
             next_read = 0
+            profile_waiting = False
             next_subscribe = 0
             events.put(("motion_support", motion is not None))
             motion_retry = 0
@@ -292,6 +298,7 @@ async def follow(attempt=0, get_preferences=preferences):
                         if ok != GattCommunicationStatus.SUCCESS:
                             raise OSError(str(ok))
                         events.put(("key_status", "対応"))
+                        profile_waiting = False
                         next_read = 0
                     except Exception:
                         if keys_token is not None:
@@ -318,6 +325,15 @@ async def follow(attempt=0, get_preferences=preferences):
                 if keys_token is not None:
                     before_keys = keys_version[0]
                     sample = await read(keys)
+                    if sample is None:
+                        if not profile_waiting and keys_version[0] == before_keys:
+                            profile_waiting = True
+                            events.put(("keys_reset", None))
+                            events.put(("key_status", "別プロファイル待機"))
+                        continue
+                    if profile_waiting:
+                        profile_waiting = False
+                        events.put(("key_status", "対応"))
                     if keys_version[0] == before_keys and len(sample) == 8:
                         events.put(("keys_sample", int.from_bytes(sample, "little")))
         except Exception as exc:
