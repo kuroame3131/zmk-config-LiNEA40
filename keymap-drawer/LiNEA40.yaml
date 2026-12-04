@@ -40,7 +40,7 @@ layers:
   - {t: BS, h: Action}
   - {t: ENTER, h: Symbol}
   - {t: かな, h: Setting}
-  - {t: _, h: Alt}
+  - {t: _, h: (RIGHT ALT)}
   - {t: /, h: Ctrl}
   Mouse:
   - {t: ▽, type: trans}
@@ -121,11 +121,11 @@ layers:
   - ''
   - {t: ▽, type: trans}
   - {t: ▽, type: trans}
-  - Del
+  - {t: ▽, type: trans}
   - {type: held}
   - {t: ▽, type: trans}
   - INS
-  - {t: ▽, type: trans}
+  - Del
   Number:
   - F1
   - F2
@@ -156,7 +156,7 @@ layers:
   - '1'
   - '2'
   - '3'
-  - ENTER
+  - BS
   - {t: ▽, type: trans}
   - {t: ▽, type: trans}
   - {t: ▽, type: trans}
@@ -373,3 +373,5 @@ combos:
 - p: [11, 10]
   k: TAB
   l: [Base]
+- p: [8, 9]
+  k: Del
