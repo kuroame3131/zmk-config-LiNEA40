@@ -26,8 +26,10 @@
 };
 
 // Encoder actions complete on the press edge, even if the queue drops a release.
+
 &inc_dec_kp {
     bindings = <&encoder_tap>, <&encoder_tap>;
+
     tap-ms = <0>;
 };
 
@@ -50,6 +52,7 @@
             compatible = "linea40,scroll-observer";
             #input-processor-cells = <0>;
         };
+
         zip_wheel_scaler: zip_wheel_scaler {
             compatible = "zmk,input-processor-scaler";
             #input-processor-cells = <2>;
@@ -62,10 +65,12 @@
 
 &msc_input_listener {
     input-processors = <&zip_wheel_scaler 1 2>;
+
     full_scroll {
         layers = <SYMBOL NUMBER>;
         input-processors = <&zip_wheel_scaler 1 1>;
     };
+
     speed_up {
         layers = <ACTION>;
         input-processors = <&zip_wheel_scaler 3 1>;
@@ -75,7 +80,9 @@
 &trackball_listener {
     scroller {
         layers = <SCROLL>;
+
         // The PMW3610 already emits wheel ticks in its native scroll mode.
+
         input-processors = <&zip_scroll_scaler 1 2>, <&overlay_scroll>;
     };
 };
@@ -156,6 +163,11 @@
             key-positions = <11 10>;
             layers = <0>;
         };
+
+        delete {
+            bindings = <&kp DELETE>;
+            key-positions = <8 9>;
+        };
     };
 
     behaviors {
@@ -164,10 +176,12 @@
             #binding-cells = <1>;
             wheel;
         };
+
         encoder_tap: encoder_tap {
             compatible = "linea40,encoder-pulse";
             #binding-cells = <1>;
         };
+
         re_kp: sensor_rotate_kp {
             compatible = "zmk,behavior-sensor-rotate-var";
             #sensor-binding-cells = <2>;
@@ -178,6 +192,7 @@
             compatible = "zmk,behavior-sensor-rotate-var";
             #sensor-binding-cells = <2>;
             bindings = <&encoder_wheel>, <&encoder_wheel>;
+
             tap-ms = <0>;
         };
     };
@@ -187,10 +202,10 @@
 
         default_layer {
             bindings = <
-&kp Q             &kp W         &kp E           &kp R  &kp T                                          &kp Y        &kp U  &kp I        &kp O                   &kp P
-&kp A             &kp S         &kp D           &kp F  &kp G                                          &kp H        &kp J  &kp K        &kp L                   &mkp MB1
-&mt LEFT_SHIFT Z  &kp X         &kp C           &kp V  &kp B                                          &kp N        &kp M  &kp COMMA    &kp DOT                 &mt RIGHT_SHIFT MINUS
-&mt LCTRL ESC     &kp LEFT_WIN  &mt LALT LANG2  &none  &lt 3 SPACE  &mt LCTRL TAB    &lt 4 BACKSPACE  &lt 2 ENTER         &lt 5 LANG1  &mt RIGHT_ALT LS(INT1)  &mt RIGHT_CONTROL SLASH
+&kp Q             &kp W         &kp E           &kp R  &kp T                                          &kp Y        &kp U  &kp I        &kp O                     &kp P
+&kp A             &kp S         &kp D           &kp F  &kp G                                          &kp H        &kp J  &kp K        &kp L                     &mkp MB1
+&mt LEFT_SHIFT Z  &kp X         &kp C           &kp V  &kp B                                          &kp N        &kp M  &kp COMMA    &kp DOT                   &mt RIGHT_SHIFT MINUS
+&mt LCTRL ESC     &kp LEFT_WIN  &mt LALT LANG2  &none  &lt 3 SPACE  &mt LCTRL TAB    &lt 4 BACKSPACE  &lt 2 ENTER         &lt 5 LANG1  &mt (RIGHT_ALT) LS(INT1)  &mt RIGHT_CONTROL SLASH
             >;
 
             sensor-bindings = <&mouse_scrl SCRL_DOWN SCRL_UP>;
@@ -207,10 +222,10 @@
 
         SYMBOL {
             bindings = <
-&kp LS(N1)    &kp LS(N2)  &kp LS(N3)    &kp LS(N4)   &kp LS(N5)                           &kp LS(N6)    &kp LS(N7)    &kp LS(N8)    &kp LS(N9)    &kp LBKT
-&kp SLASH     &kp INT1    &kp SEMI      &kp SQT      &kp LS(EQUAL)                        &kp LS(INT3)  &kp LS(LBKT)  &kp RBKT      &kp BSLH      &kp LS(MINUS)
-&kp QUESTION  &kp MINUS   &kp LS(SEMI)  &kp LS(SQT)  &kp LS(MINUS)                        &kp EQUAL     &kp INT3      &kp LS(RBKT)  &kp LS(BSLH)  &kp LS(INT1)
-&trans        &trans      &trans        &none        &trans         &trans    &kp DELETE  &trans                      &trans        &kp INS        &trans
+&kp LS(N1)    &kp LS(N2)  &kp LS(N3)    &kp LS(N4)   &kp LS(N5)                       &kp LS(N6)    &kp LS(N7)    &kp LS(N8)    &kp LS(N9)    &kp LBKT
+&kp SLASH     &kp INT1    &kp SEMI      &kp SQT      &kp LS(EQUAL)                    &kp LS(INT3)  &kp LS(LBKT)  &kp RBKT      &kp BSLH      &kp LS(MINUS)
+&kp QUESTION  &kp MINUS   &kp LS(SEMI)  &kp LS(SQT)  &kp LS(MINUS)                    &kp EQUAL     &kp INT3      &kp LS(RBKT)  &kp LS(BSLH)  &kp LS(INT1)
+&trans        &trans      &trans        &none        &trans         &trans    &trans  &trans                      &trans        &kp INS       &kp DELETE
             >;
 
             sensor-bindings = <&mouse_scrl SCRL_DOWN SCRL_UP>;
@@ -218,10 +233,10 @@
 
         NUMBER {
             bindings = <
-&kp F1   &kp F2   &kp F3       &kp F4  &kp F5                      &kp LS(SEMI)  &kp N7  &kp N8  &kp N9  &kp MINUS
-&kp F6   &kp F7   &kp F8       &kp F9  &kp F10                     &kp LS(SQT)   &kp N4  &kp N5  &kp N6  &kp SLASH
-&kp F11  &kp F12  &trans       &trans  &trans                      &trans        &kp N1  &kp N2  &kp N3  &kp ENTER
-&trans   &trans   &trans       &none   &trans   &trans    &kp DOT  &kp N0                &trans  &trans  &trans
+&kp F1   &kp F2   &kp F3  &kp F4  &kp F5                      &kp LS(SEMI)  &kp N7  &kp N8  &kp N9  &kp MINUS
+&kp F6   &kp F7   &kp F8  &kp F9  &kp F10                     &kp LS(SQT)   &kp N4  &kp N5  &kp N6  &kp SLASH
+&kp F11  &kp F12  &trans  &trans  &trans                      &trans        &kp N1  &kp N2  &kp N3  &kp BACKSPACE
+&trans   &trans   &trans  &none   &trans   &trans    &kp DOT  &kp N0                &trans  &trans  &trans
             >;
 
             sensor-bindings = <&mouse_scrl SCRL_DOWN SCRL_UP>;
