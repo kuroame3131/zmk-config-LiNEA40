@@ -167,6 +167,8 @@
         delete {
             bindings = <&kp DELETE>;
             key-positions = <8 9>;
+            layers = <0>;
+            require-prior-idle-ms = <80>;
         };
     };
 
