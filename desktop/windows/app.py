@@ -1,4 +1,6 @@
 import asyncio
+from datetime import datetime, timedelta
+import tempfile
 import ctypes
 from ctypes import wintypes
 import multiprocessing as mp
@@ -31,6 +33,49 @@ want_record = threading.Event()
 want_motion = threading.Event()
 
 
+
+
+class Diagnostics:
+    """Store only transport timings and counters, never event payloads."""
+    def __init__(self, folder):
+        self.folder = folder / "diagnostics"
+        self.day = None
+        self.next_summary = 0
+        self.read_count = self.read_total = self.read_peak = self.ui_peak = 0
+        self.mismatches = self.errors = 0
+        self.write("アプリ起動")
+
+    def write(self, label):
+        now = datetime.now()
+        with suppress(OSError):
+            if self.day != now.date():
+                self.folder.mkdir(parents=True, exist_ok=True)
+                cutoff = (now.date()-timedelta(days=6)).isoformat()
+                for path in self.folder.glob("????-??-??.log"):
+                    if path.stem < cutoff:
+                        path.unlink(missing_ok=True)
+                self.day = now.date()
+            with (self.folder / f"{self.day}.log").open("a",encoding="utf-8") as log:
+                log.write(f"{now:%H:%M:%S} {label}\n")
+
+    def sample(self, elapsed):
+        self.read_count += 1
+        self.read_total += elapsed
+        self.read_peak = max(self.read_peak, elapsed)
+        if elapsed >= 500:
+            self.write(f"Bluetooth読み取り遅延 {elapsed} ms")
+
+    def flush(self, now):
+        if now < self.next_summary:
+            return
+        self.next_summary = now + 60
+        if self.day != datetime.now().date():
+            self.write("日付変更")
+        if self.read_count or self.mismatches or self.errors or self.ui_peak >= 200:
+            mean = self.read_total // max(1,self.read_count)
+            self.write(f"読取 {self.read_count}回 平均 {mean}ms 最大 {self.read_peak}ms "
+                       f"通信エラー {self.errors}回 通知不一致 {self.mismatches}回 画面処理遅延最大 {self.ui_peak}ms")
+        self.read_count = self.read_total = self.read_peak = self.ui_peak = self.mismatches = self.errors = 0
 
 
 class WorkerEvents:
@@ -182,7 +227,9 @@ async def follow(attempt=0, get_preferences=preferences):
 
     async def read(characteristic):
         label = {LAYOUT: "配列", STATE: "レイヤー", KEYS: "押下状態"}[characteristic.uuid]
+        started = asyncio.get_running_loop().time()
         result = await characteristic.read_value_with_cache_mode_async(uncached)
+        events.put(("read_ms", round((asyncio.get_running_loop().time()-started)*1000)))
         # The firmware deliberately refuses key snapshots from an inactive host.
         # Preserve its existing GATT session instead of rediscovering every service.
         if (characteristic.uuid == KEYS and result.status == GattCommunicationStatus.PROTOCOL_ERROR
@@ -242,7 +289,7 @@ async def follow(attempt=0, get_preferences=preferences):
             def notify(sender, args, active=gate, seq=version):
                 if active[0]:
                     seq[0] += 1
-                    events.put(("mask", int.from_bytes(bytes(args.characteristic_value), "little")))
+                    events.put(("layer_event", (int.from_bytes(bytes(args.characteristic_value), "little"), time.monotonic())))
 
             events.put(("stage", "レイヤー通知を登録中"))
             token = char.add_value_changed(notify)
@@ -320,9 +367,7 @@ async def follow(attempt=0, get_preferences=preferences):
                 if len(value) != 4:
                     raise ValueError("レイヤー状態を取得できません")
                 events.put(("pulse", None))
-                if version[0] == before:
-                    events.put(("mask", int.from_bytes(value, "little")))
-                if keys_token is not None:
+                if keys is not None:
                     before_keys = keys_version[0]
                     sample = await read(keys)
                     if sample is None:
@@ -334,8 +379,12 @@ async def follow(attempt=0, get_preferences=preferences):
                     if profile_waiting:
                         profile_waiting = False
                         events.put(("key_status", "対応"))
-                    if keys_version[0] == before_keys and len(sample) == 8:
+                    if version[0] == before:
+                        events.put(("mask", int.from_bytes(value, "little")))
+                    if keys_token is not None and keys_version[0] == before_keys and len(sample) == 8:
                         events.put(("keys_sample", int.from_bytes(sample, "little")))
+                elif version[0] == before:
+                    events.put(("mask", int.from_bytes(value, "little")))
         except Exception as exc:
             events.put(("offline", "未接続 · " + str(exc)))
             return
@@ -469,8 +518,19 @@ def apply_theme(root):
 class Overlay:
     def __init__(self, root):
         self.root = root
-        self.model = json.loads((HERE/"preview.json").read_text("utf-8"))
-        self.snapshot = self.model
+        folder = Path(os.environ["LOCALAPPDATA"])/"LiNEA40-Overlay"
+        self.diagnostics = Diagnostics(folder)
+        self.poll_due = None
+        self.waiting = False
+        self.last_keys = None
+        self.cached_layout = folder / "last-layout.json"
+        self.snapshot = json.loads((HERE/"preview.json").read_text("utf-8"))
+        self.model = self.snapshot
+        with suppress(OSError, ValueError, TypeError, KeyError):
+            cached = json.loads(self.cached_layout.read_text("utf-8"))
+            if (cached["positions"] == self.snapshot["positions"] and cached["layers"]
+                    and all(len(keys) == len(cached["positions"]) for _,keys in cached["layers"])):
+                self.model = cached
         self.key_shapes = {}
         self.pressed = 0
         self.flash_until = {}
@@ -506,6 +566,7 @@ class Overlay:
                 self.settings.pack(after=bar, fill="x")
         ttk.Button(bar, text="⚙  設定", command=toggle_settings).pack(side="right")
         self.show_keys = tk.BooleanVar(value=True)
+        ttk.Button(settings,text="通信ログ",command=self.open_logs).pack(side="right",padx=3)
         self.key_toggle = ttk.Checkbutton(settings, text="押下表示", variable=self.show_keys,
                                           command=self.toggle_keys)
         self.key_toggle.pack(side="right", padx=4)
@@ -656,6 +717,8 @@ class Overlay:
 
     def close(self):
         self.close_panels()
+        self.diagnostics.flush(float("inf"))
+        self.diagnostics.write("アプリ終了")
         if self.usage:
             self.usage.release()
             self.usage.db.close()
@@ -689,15 +752,42 @@ class Overlay:
             self.record_toggle.configure(text=("記録中" if active else "記録（通知待ち）")
                                          if self.recording.get() else "記録停止")
 
+    def open_logs(self):
+        try:
+            os.startfile(self.diagnostics.folder)
+        except OSError:
+            self.status.config(text="通信ログを開けません")
+
+    def reset_input_state(self):
+        self.effect_mask = self.last_keys = None
+        if self.trainer:
+            self.trainer.hand_mask = self.trainer.last_hand = None
+        self.coach.reset_input()
+        if self.usage:
+            self.usage.previous = None
+            self.usage.reset_rhythm()
+        self.inertia.reset()
+        self.pressed = 0
+        self.flash_until.clear()
+
     def poll(self):
+        now = time.monotonic()
+        if self.poll_due is not None:
+            self.diagnostics.ui_peak = max(self.diagnostics.ui_peak, round((now-self.poll_due)*1000))
+        self.diagnostics.flush(now)
         changed = False
         while True:
             try:
                 kind, value = events.get_nowait()
             except queue.Empty:
                 break
+            if kind == "read_ms":
+                self.diagnostics.sample(value)
+                continue
             if kind == "layout":
-                self.inertia.reset()
+                self.reset_input_state()
+                self.waiting = False
+                self.diagnostics.write("配列受信")
                 ball_modes = value.get("trackball")
                 if value.get("layers") == self.snapshot["layers"] and value.get("positions") == self.snapshot["positions"]:
                     value = {**self.snapshot, **value}
@@ -705,6 +795,11 @@ class Overlay:
                 self.pressed = 0
                 self.flash_until.clear()
                 self.model = value
+                with suppress(OSError):
+                    with tempfile.NamedTemporaryFile(dir=self.cached_layout.parent,mode="w",
+                                                     encoding="utf-8",delete=False) as out:
+                        json.dump(value,out,ensure_ascii=False)
+                    Path(out.name).replace(self.cached_layout)
                 if self.trainer and self.trainer.win.winfo_exists():
                     self.trainer.set_layout(value)
                 if self.usage:
@@ -714,15 +809,17 @@ class Overlay:
                         self.record_failed(exc)
                 self.choices()
             elif kind == "keys_reset":
-                self.effect_mask = None
-                if self.trainer:
-                    self.trainer.hand_mask = self.trainer.last_hand = None
-                self.coach.reset_input()
-                if self.usage:
-                    self.usage.previous = None
+                self.reset_input_state()
                 continue
             elif kind in ("keys", "keys_sample"):
+                if self.waiting:
+                    continue
                 value, stamp = value if kind == "keys" else (value, None)
+                if kind == "keys_sample" and self.last_keys is not None and value != self.last_keys:
+                    self.diagnostics.mismatches += 1
+                    self.flash_until.clear()
+                    self.inertia.reset()
+                self.last_keys = value
                 if self.trainer:
                     self.trainer.hand_sample(value, kind == "keys" and self.live, stamp)
                 if self.coach.rhythm.get():
@@ -752,14 +849,33 @@ class Overlay:
                 self.pressed = value if self.show_keys.get() else 0
                 continue
             elif kind == "key_status":
+                if value == "別プロファイル待機":
+                    self.waiting = True
+                    self.reset_input_state()
+                    self.mask, self.live = 1, False
+                    self.status.config(text=value)
+                    self.diagnostics.write(value)
+                    changed = True
+                elif self.waiting and value == "対応":
+                    self.waiting = False
+                    self.diagnostics.write("選択プロファイル復帰")
                 self.report_keys = value == "対応"
                 self.record_status()
                 self.key_toggle.configure(text="押下表示" if value == "対応" else "押下表示（" + value + "）")
                 continue
-            elif kind == "mask":
+            elif kind in ("mask","layer_event"):
+                if self.waiting:
+                    continue
+                stamp = None
+                if kind == "layer_event":
+                    value, stamp = value
                 value = (value & ((1 << len(self.model["layers"]))-1)) or 1
                 if value != self.mask:
                     self.inertia.reset()
+                if not self.live:
+                    self.diagnostics.write("実機接続")
+                if self.usage and self.recording.get() and self.live and value != self.mask:
+                    self.usage.layer_changed(value.bit_length()-1,stamp)
                 changed |= not self.live or self.mask != value
                 self.mask, self.live = value, True
                 self.record_status()
@@ -781,12 +897,17 @@ class Overlay:
                 self.inertia_toggle.configure(text="慣性" if value else "慣性（再試行中）")
                 continue
             else:
-                self.effect_mask = None
-                if self.trainer:
-                    self.trainer.hand_mask = self.trainer.last_hand = None
-                self.coach.reset_input()
-                if self.usage:
-                    self.usage.previous = None
+                if self.live or self.waiting:
+                    self.diagnostics.write("接続終了")
+                if kind == "offline":
+                    if value in ("再接続中","機器を検索中","LiNEA40 に接続中","通知サービスを検索中",
+                                 "配列を受信中","レイヤー通知を登録中"):
+                        self.diagnostics.write(value)
+                    else:
+                        self.diagnostics.errors += 1
+                        self.diagnostics.write("通信エラー・再試行")
+                self.waiting = False
+                self.reset_input_state()
                 self.report_keys = False
                 self.inertia.reset()
                 self.inertia_toggle.configure(state="disabled")
@@ -809,6 +930,7 @@ class Overlay:
         if (self.coach.rhythm.get() and not self.coach.hidden and self.coach.scene_stamp is not None
                 and time.monotonic() - self.coach.scene_stamp < 0.35):
             delay = min(delay, 32)
+        self.poll_due = time.monotonic()+delay/1000
         self.root.after(delay, self.poll)
 
     def record_failed(self, exc):

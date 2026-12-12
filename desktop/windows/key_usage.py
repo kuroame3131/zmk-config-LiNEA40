@@ -33,6 +33,10 @@ class KeyUsage:
                 PRIMARY KEY(layout,day,layer)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS distance_settings (
                 id INTEGER PRIMARY KEY, cm INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS first_keys (
+                layout TEXT, day TEXT, layer INTEGER, pos INTEGER, samples INTEGER,
+                total_ms INTEGER, pauses INTEGER, PRIMARY KEY(layout,day,layer,pos)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS rhythm (
                 layout TEXT, day TEXT, layer INTEGER, pos INTEGER, samples INTEGER,
                 pauses INTEGER, pause_ms INTEGER, PRIMARY KEY(layout,day,layer,pos)
@@ -69,8 +73,13 @@ class KeyUsage:
     def reset_rhythm(self):
         self.hand_state = None
         self.cursor = None
+        self.layer_start = None
         self.last_tap = None
         self.blind_since = None
+
+    def layer_changed(self, layer, stamp):
+        # A snapshot can repair state but cannot date the original transition.
+        self.layer_start = (layer,stamp) if layer > 0 and stamp is not None else None
 
     def acquire(self):
         if self.lock is not None:
@@ -199,6 +208,15 @@ class KeyUsage:
                         ON CONFLICT(layout,day,layer) DO UPDATE SET trips=trips+1""",
                         (self.layout, day, layer))
                 self.hand_state = "keyboard"
+            if self.layer_start:
+                source, entered = self.layer_start
+                self.layer_start = None
+                elapsed = round((stamp-entered)*1000)
+                if single and source == layer and 0 <= elapsed <= 3000:
+                    self.db.execute("""INSERT INTO first_keys VALUES (?,?,?,?,1,?,?)
+                        ON CONFLICT(layout,day,layer,pos) DO UPDATE SET samples=samples+1,
+                        total_ms=total_ms+excluded.total_ms, pauses=pauses+excluded.pauses""",
+                        (*rows[0],elapsed,int(elapsed >= 800)))
             if single and 0 < gap <= 3000:
                 pause = int(gap >= 800)
                 self.db.execute("""INSERT INTO rhythm VALUES (?,?,?,?,1,?,?)
@@ -242,6 +260,10 @@ class UsageWindow:
                             command=self.draw).pack(side="left", padx=(0,8))
         self.baseline = ttk.Combobox(self.win, state="readonly", width=23)
         self.baseline.bind("<<ComboboxSelected>>", lambda _: self.draw())
+        self.timing = ttk.Combobox(self.win,state="readonly",width=28,
+                                   values=("切替後の初回打鍵", "打鍵間隔の迷い時間"))
+        self.timing.current(0)
+        self.timing.bind("<<ComboboxSelected>>",lambda _:self.draw())
         self.mouse_options = ttk.Frame(self.win)
         ttk.Label(self.mouse_options,text="右手ホーム → 外付けマウス中心（片道）").pack(side="left")
         self.mouse_cm = ttk.Combobox(self.mouse_options,state="readonly",width=5,
@@ -328,6 +350,10 @@ class UsageWindow:
             return
         model = self.model
         hesitation = self.view.get() == "迷い時間"
+        if hesitation:
+            self.timing.pack(before=self.canvas,anchor="w",padx=6)
+        else:
+            self.timing.pack_forget()
         first_choice = "Base以外" if hesitation else "全レイヤー"
         if self.layer["values"][0] != first_choice:
             self.layer["values"] = (first_choice, *self.layer["values"][1:])
@@ -354,6 +380,20 @@ class UsageWindow:
         if self.view.get() == "迷い時間":
             days = (1,7,0)[self.period.current()]
             since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
+            if self.timing.current() == 0 and layer == 0:
+                self.summary.configure(text="Baseへの復帰は対象外です。Baseの記録は「打鍵間隔の迷い時間」で確認できます。")
+                return
+            if self.timing.current() == 0:
+                found = self.usage.db.execute("""SELECT layer,pos,SUM(samples),SUM(pauses),
+                    SUM(total_ms)*1.0/SUM(samples) AS mean FROM first_keys
+                    WHERE layout=? AND day>=? AND ((?<0 AND layer>0) OR layer=?)
+                    GROUP BY layer,pos ORDER BY mean DESC,SUM(samples) DESC LIMIT 8""",
+                    (self.ids[self.layout.current()],since,layer,layer))
+                rows = [(f"{self.name(model['layers'][src][0])} · {self.key_label(model,src,pos)}",
+                         mean,f"{mean:.0f} ms　遅め {slow}/{count} 回") for src,pos,count,slow,mean in found]
+                self.bars(rows,False)
+                self.summary.configure(text="切替通知から最初の単独打鍵までの平均（3秒以内）｜ 遅めは800 ms以上 ｜ 更新後から計測")
+                return
             found = self.usage.db.execute("""SELECT layer,pos,SUM(pauses),SUM(pause_ms),SUM(samples)
                 FROM rhythm WHERE layout=? AND day>=? AND ((?<0 AND layer>0) OR layer=?)
                 GROUP BY layer,pos HAVING SUM(pauses)>0 ORDER BY SUM(pause_ms) DESC,layer,pos LIMIT 8""",

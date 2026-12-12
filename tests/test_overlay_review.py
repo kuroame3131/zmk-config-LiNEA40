@@ -45,10 +45,29 @@ class OverlayRegression(unittest.TestCase):
                 ui.poll()
                 self.assertIsNone(db.last_tap)
                 self.assertEqual(db.previous,4)
+                self.assertEqual(ui.diagnostics.mismatches,1)
+                for event in [("layer_event",(5,now+1)), ("keys",(5,now+1.95)),
+                              ("keys",(4,now+2)), ("keys",(6,now+2.2))]:
+                    app.events.put(event)
+                ui.poll()
+                self.assertEqual(db.db.execute("SELECT layer,pos,samples,total_ms,pauses FROM first_keys").fetchall(),
+                                 [(2,0,1,950,1)])
+                ui.inertia.stamp = 12
+                app.events.put(("key_status","別プロファイル待機"))
+                app.events.put(("mask",5))
+                ui.poll()
+                self.assertFalse(ui.live)
+                self.assertEqual(ui.pressed,0)
+                self.assertIsNone(ui.inertia.stamp)
+                self.assertFalse(ui.flash_until)
+                app.events.put(("key_status","対応"))
+                app.events.put(("mask",1))
+                ui.poll()
+                self.assertTrue(ui.live)
                 with sqlite3.connect(folder/"key-usage.sqlite3") as other:
                     other.execute("UPDATE counts SET hits=hits+2")
                 other.close()
-                self.assertEqual(db.lifetime_hits(db.db.execute("PRAGMA data_version").fetchone()[0]),6)
+                self.assertEqual(db.lifetime_hits(db.db.execute("PRAGMA data_version").fetchone()[0]),12)
                 ui.toggle_trainer()
                 ui.trainer.start()
                 current = ui.trainer
@@ -89,6 +108,11 @@ class OverlayRegression(unittest.TestCase):
                     self.assertFalse(ui.coach.recovery_hint.winfo_manager())
                     self.assertFalse(ui.coach.hidden)
                 ui.coach.changed()
+                ui.diagnostics.sample(550)
+                ui.diagnostics.flush(float("inf"))
+                log = next((folder/"diagnostics").glob("*.log")).read_text("utf-8")
+                self.assertIn("550 ms",log)
+                self.assertIn("別プロファイル待機",log)
                 self.assertEqual(list(folder.glob("display-*.tmp")),[])
             finally:
                 ui.close_panels()
@@ -181,6 +205,7 @@ class PracticeDistance(unittest.TestCase):
                     usage.db.execute("INSERT OR REPLACE INTO rhythm VALUES (?,?,?,?,?,?,?)",
                                      (usage.layout,"2099-01-01",source,0,1,1,900))
                 s.view.set("迷い時間")
+                s.timing.current(1)
                 s.draw()
                 self.assertEqual(s.layer.get(),"Base以外")
                 def labels():
