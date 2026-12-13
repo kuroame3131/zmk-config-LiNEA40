@@ -3,6 +3,8 @@
 #include <string.h>
 #include <zephyr/sys/byteorder.h>
 #include <zmk/ble.h>
+#include <zmk/behavior.h>
+#include <zmk/virtual_key_position.h>
 #include <zmk/events/position_state_changed.h>
 #include <zmk/event_manager.h>
 #include <zmk/events/layer_state_changed.h>
@@ -97,6 +99,58 @@ static void notify_worker(void *unused1, void *unused2, void *unused3) {
 
 K_THREAD_DEFINE(overlay_tx, CONFIG_ZMK_BLE_THREAD_STACK_SIZE, notify_worker, NULL, NULL, NULL,
                 K_PRIO_PREEMPT(CONFIG_NUM_PREEMPT_PRIORITIES - 1), 0, 0);
+
+/* Report the decisions ZMK actually made, including quick taps and combos.
+ * Four-byte frames share the keys subscription with eight-byte snapshots. */
+#define COMBO_BINDING(node) ZMK_KEYMAP_EXTRACT_BINDING(0, node),
+static const struct zmk_behavior_binding combo_bindings[] = {
+    DT_FOREACH_CHILD(DT_PATH(combos), COMBO_BINDING)
+};
+static ATOMIC_DEFINE(layer_taps, ZMK_KEYMAP_LEN);
+
+static void report_action(uint8_t kind, uint8_t index, uint8_t layer) {
+    uint8_t frame[] = {0xa1, kind, index, layer};
+    queue_update(&linea_overlay.attrs[linea_overlay.attr_count - 5], frame, sizeof(frame));
+}
+
+int __real_zmk_behavior_invoke_binding(const struct zmk_behavior_binding *binding,
+                                       struct zmk_behavior_binding_event event, bool down);
+
+int __wrap_zmk_behavior_invoke_binding(const struct zmk_behavior_binding *binding,
+                                       struct zmk_behavior_binding_event event, bool down) {
+    uint32_t pos = event.position;
+    bool physical = pos < ZMK_KEYMAP_LEN;
+    bool lt = physical && !strcmp(binding->behavior_dev, DEVICE_DT_NAME(DT_NODELABEL(lt)));
+    if (lt && down) {
+        atomic_set_bit(layer_taps, pos);
+    }
+    uint8_t layer = zmk_keymap_highest_layer_active();
+    int result = __real_zmk_behavior_invoke_binding(binding, event, down);
+    if (lt && (!down || result != 0)) {
+        atomic_clear_bit(layer_taps, pos);
+    }
+    if (!down || result != 0 || lt) {
+        return result;
+    }
+    if (physical && atomic_test_bit(layer_taps, pos)) {
+        if (!strcmp(binding->behavior_dev, DEVICE_DT_NAME(DT_NODELABEL(kp)))) {
+            report_action(1, pos, layer);
+        } else if (!strcmp(binding->behavior_dev, DEVICE_DT_NAME(DT_NODELABEL(mo)))) {
+            report_action(2, pos, layer);
+        }
+    } else if (pos >= ZMK_VIRTUAL_KEY_POSITION_COMBO(0)) {
+        /* Match output instead of relying on the compiler's __COUNTER__ offset. */
+        for (size_t i = 0; i < ARRAY_SIZE(combo_bindings); i++) {
+            const struct zmk_behavior_binding *combo = &combo_bindings[i];
+            if (combo->param1 == binding->param1 && combo->param2 == binding->param2 &&
+                !strcmp(combo->behavior_dev, binding->behavior_dev)) {
+                report_action(3, i, layer);
+                break;
+            }
+        }
+    }
+    return result;
+}
 
 /* The desktop inertia protocol uses 16 units per standard wheel tick. */
 static int observe_scroll(const struct device *dev, struct input_event *evt,

@@ -53,7 +53,7 @@ def parse(keymap, geometry):
             raise ValueError("Invalid combo positions: " + str(positions))
         combos.append({"positions": positions, "layers": limit,
                        "key": " ".join(cells("bindings")).lstrip("&")})
-    return {"layers": layers, "positions": [c[:4] for c in coords],
+    return {"action_stats": 1, "layers": layers, "positions": [c[:4] for c in coords],
             "combos": combos, "encoders": encoders}
 
 

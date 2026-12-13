@@ -246,7 +246,7 @@
 
         ACTION {
             bindings = <
-&kp C_BRI_DN  &kp C_BRI_UP     &kp C_MUTE       &kp C_VOLUME_DOWN    &kp C_VOLUME_UP                    &kp LG(TAB)  &kp LC(LG(LEFT_ARROW))  &kp UP_ARROW        &kp LC(LG(RIGHT_ARROW))  &kp LG(D)
+&kp C_BRI_DN  &kp C_BRI_UP     &kp C_MUTE       &kp C_VOLUME_DOWN    &kp C_VOLUME_UP                    &kp LC(LG(LEFT_ARROW))  &kp LG(TAB)  &kp UP_ARROW  &kp LG(D)  &kp LC(LG(RIGHT_ARROW))
 &kp LA(TAB)   &kp LS(LA(TAB))  &kp LS(LG(S))    &kp LA(PRINTSCREEN)  &kp PRINTSCREEN                    &kp HOME     &kp LEFT_ARROW          &kp DOWN_ARROW      &kp RIGHT_ARROW          &kp RIGHT_SHIFT
 &kp LC(TAB)   &kp LS(LC(TAB))  &kp LC(LA(DEL))  &kp LC(LS(ESCAPE))   &kp LC(LA(INS))                    &kp END      &kp LG(LEFT_ARROW)      &kp LG(UP_ARROW)    &kp LG(RIGHT_ARROW)      &trans
 &trans        &trans           &trans           &none                &trans           &trans    &trans  &trans                               &kp LG(DOWN_ARROW)  &kp PAGE_UP              &kp PAGE_DOWN

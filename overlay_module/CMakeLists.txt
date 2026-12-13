@@ -9,7 +9,7 @@ if(CONFIG_ZMK_SPLIT_ROLE_CENTRAL AND CONFIG_BT)
     COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/layout.py" "${src}" "${geom}" "${gen}" "${sensor}" "${settings}"
     DEPENDS "${src}" "${geom}" "${sensor}" "${settings}" "${CMAKE_CURRENT_SOURCE_DIR}/layout.py" VERBATIM)
   zephyr_library()
-  target_link_options(zephyr_interface INTERFACE -Wl,--wrap=zmk_event_manager_raise)
+  target_link_options(zephyr_interface INTERFACE -Wl,--wrap=zmk_event_manager_raise -Wl,--wrap=zmk_behavior_invoke_binding)
   zephyr_library_include_directories("${CMAKE_CURRENT_BINARY_DIR}")
   zephyr_library_sources(encoder_pulse.c layer_service.c "${gen}")
   set_source_files_properties(layer_service.c PROPERTIES OBJECT_DEPENDS "${gen}")
