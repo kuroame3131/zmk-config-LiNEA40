@@ -134,6 +134,8 @@ class Coach:
             self.strike(stamp, plain in JIS_KEYS or plain == "SPACE", backspace, count)
 
     def strike(self, stamp, printable, backspace=False, hits=1):
+        if self.taps and stamp-self.taps[-1] >= 10:
+            self.combo = 0
         if backspace:
             self.combo = 0
         elif printable:
@@ -150,11 +152,13 @@ class Coach:
         self.wave_next = 0
 
     def update_wave(self,now):
+        while self.taps and self.taps[0] <= now-10:
+            self.taps.popleft()
+        if not self.taps:
+            self.combo = 0
         if not self.rhythm.get() or self.hidden or not self.wave_active or now<self.wave_next:
             return
         self.wave_next = now+0.15
-        while self.taps and self.taps[0]<now-10:
-            self.taps.popleft()
         w = self.wave
         w.delete("all")
         if self.effect.get() == "波形":

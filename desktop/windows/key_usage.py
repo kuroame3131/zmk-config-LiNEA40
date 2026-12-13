@@ -33,6 +33,10 @@ class KeyUsage:
                 PRIMARY KEY(layout,day,layer)) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS distance_settings (
                 id INTEGER PRIMARY KEY, cm INTEGER NOT NULL);
+            CREATE TABLE IF NOT EXISTS actions (
+                layout TEXT, day TEXT, kind INTEGER, idx INTEGER, layer INTEGER, hits INTEGER,
+                PRIMARY KEY(layout,day,kind,idx,layer)
+            ) WITHOUT ROWID;
             CREATE TABLE IF NOT EXISTS first_keys (
                 layout TEXT, day TEXT, layer INTEGER, pos INTEGER, samples INTEGER,
                 total_ms INTEGER, pauses INTEGER, PRIMARY KEY(layout,day,layer,pos)
@@ -116,6 +120,32 @@ class KeyUsage:
         self.size = len(model["positions"])
         self.layers = len(model["layers"])
         self.previous = None
+
+    def layer_entries(self, added):
+        if not self.layout:
+            return
+        for layer in range(1,self.layers):
+            if added & (1 << layer):
+                self.count_action(0,layer,layer)
+
+    def resolved(self, kind, index, layer):
+        if not self.layout or not 0 <= layer < self.layers:
+            return
+        if kind in (1,2):
+            if not 0 <= index < self.size or not self.model["layers"][0][1][index].startswith("lt "):
+                return
+        elif kind == 3:
+            if not 0 <= index < len(self.model.get("combos",[])):
+                return
+        else:
+            return
+        self.count_action(kind,index,layer)
+
+    def count_action(self, kind, index, layer):
+        with self.db:
+            self.db.execute("""INSERT INTO actions VALUES (?,?,?,?,?,1)
+                ON CONFLICT(layout,day,kind,idx,layer) DO UPDATE SET hits=hits+1""",
+                (self.layout,date.today().isoformat(),kind,index,layer))
 
     def pointer_sample(self, xy):
         # Only keep a baseline in memory. Four pixels reject cursor jitter.
@@ -255,9 +285,9 @@ class UsageWindow:
         views = ttk.Frame(self.win, padding=(6, 0))
         views.pack(fill="x")
         self.view = tk.StringVar(value="ヒートマップ")
-        for title in ("ヒートマップ", "変更前後", "レイヤー別上位", "練習ミス", "修正候補", "迷い時間", "移動距離"):
+        for title in ("ヒートマップ", "レイヤー使用", "コンボ", "変更前後", "レイヤー別上位", "練習ミス", "修正候補", "迷い時間", "移動距離"):
             ttk.Radiobutton(views, style="Tab.TRadiobutton", text=title, variable=self.view, value=title,
-                            command=self.draw).pack(side="left", padx=(0,8))
+                            command=self.draw).pack(side="left", padx=(0,2))
         self.baseline = ttk.Combobox(self.win, state="readonly", width=23)
         self.baseline.bind("<<ComboboxSelected>>", lambda _: self.draw())
         self.timing = ttk.Combobox(self.win,state="readonly",width=28,
@@ -360,7 +390,11 @@ class UsageWindow:
             self.layer.current(0)
         layer = self.layer.current()-1
         practice = self.view.get() == "練習ミス"
-        self.layer.configure(state="disabled" if practice or self.view.get() == "移動距離" else "readonly")
+        overview = self.view.get() in ("移動距離","レイヤー使用")
+        self.layer.configure(state="disabled" if practice or overview else "readonly")
+        if self.view.get() in ("レイヤー使用","コンボ"):
+            self.draw_actions(layer)
+            return
         if self.view.get() == "移動距離":
             days = (1,7,0)[self.period.current()]
             since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
@@ -455,6 +489,74 @@ class UsageWindow:
             c.create_text((x+w/2)*sx,(y+h/2)*sy,text=f"{label}\n{hits:,} 回",
                           justify="center",fill="white",font=("Yu Gothic UI",9))
         self.summary.configure(text=f"合計 {sum(totals.values()):,} 回　｜　濃いオレンジほど使用頻度が高い　｜　同時押しは物理キーごとに集計")
+
+    def draw_actions(self, layer):
+        key = self.ids[self.layout.current()]
+        days = (1,7,0)[self.period.current()]
+        since = (date.today()-timedelta(days=days-1)).isoformat() if days else ""
+        combos = self.view.get() == "コンボ"
+        selected = layer if combos else -1
+        rows = self.usage.db.execute("""SELECT kind,idx,SUM(hits) FROM actions
+            WHERE layout=? AND day>=? AND (?<0 OR layer=?) GROUP BY kind,idx""",
+            (key,since,selected,selected))
+        counts = {(kind,idx):n for kind,idx,n in rows}
+        c = self.canvas
+        w,h = c.winfo_width(),c.winfo_height()
+        layers = self.model["layers"]
+        base = layers[0][1]
+        supported = key != self.usage.layout or self.usage.model.get("action_stats")
+        if combos:
+            items = []
+            for idx,combo in enumerate(self.model.get("combos",[])):
+                if selected >= 0 and combo["layers"] and selected not in combo["layers"]:
+                    continue
+                keys = " + ".join(self.key_label(self.model,0,p).split()[0] for p in combo["positions"])
+                action = self.caption(combo["key"],layers).replace("\n"," ")
+                items.append((counts.get((3,idx),0),keys,action))
+            items.sort(key=lambda row:-row[0])
+            total = sum(n for n,_,_ in items)
+            nrows = max(1,(len(items)+1)//2)
+            step = min(32,(h-6)/nrows)
+            peak = max([n for n,_,_ in items]+[1])
+            for i,(n,keys,action) in enumerate(items):
+                x,y = (i//nrows)*w/2+12, 4+(i%nrows+0.5)*step
+                c.create_rectangle(x,y-10,x+105,y+10,fill="#303b48",outline="#627585")
+                c.create_text(x+52,y,text=keys,fill="#eef2f6")
+                c.create_text(x+116,y,text=action,anchor="w",fill="#b3bdca")
+                right = x+w/2-32
+                span = max(0,w/2-300)
+                c.create_rectangle(right-62-span,y-4,right-62-span+span*n/peak,y+4,fill="#73c7b7",outline="")
+                c.create_text(right,y,text=f"{n:,} 回",anchor="e",fill="#8eddec")
+            self.summary.configure(text=f"成立したコンボ　合計 {total:,} 回　｜　キー表記はBase位置" if items else "このレイヤーで使えるコンボはありません")
+        else:
+            taps = {}
+            for pos,binding in enumerate(base):
+                parts = binding.split()
+                if len(parts)==3 and parts[0]=="lt" and parts[1].isdigit():
+                    taps[int(parts[1])] = (pos,parts[2])
+            peak = max([counts.get((0,i),0) for i in range(1,len(layers))]+[1])
+            step = min(32,(h-24)/max(1,len(layers)-1))
+            c.create_text(12,12,text="レイヤー",anchor="w",fill="#b3bdca")
+            c.create_text(w*.43,12,text="切替回数",anchor="e",fill="#b3bdca")
+            c.create_text(w*.48,12,text="親指キーの使い分け　タップ ／ 長押し",anchor="w",fill="#b3bdca")
+            for idx,(name,_) in enumerate(layers[1:],1):
+                y = 24+(idx-.5)*step
+                n = counts.get((0,idx),0)
+                c.create_text(12,y,text=self.name(name),anchor="w",fill="#edf6f4")
+                c.create_rectangle(108,y-5,108+max(0,w*.43-180)*n/peak,y+5,fill="#73c7b7",outline="")
+                c.create_text(w*.43,y,text=f"{n:,} 回",anchor="e",fill="#edf6f4")
+                if idx not in taps:
+                    continue
+                pos,code = taps[idx]
+                tap,hold = counts.get((1,pos),0),counts.get((2,pos),0)
+                label = "Backspace" if code=="BACKSPACE" else self.caption("kp "+code,layers)
+                ratio = f"長押し {hold/(tap+hold):.0%}" if tap+hold else "—"
+                c.create_text(w*.48,y,text=f"{label}  {tap:,} 回   ／   {self.name(name)}  {hold:,} 回",
+                              anchor="w",fill="#ffce8b")
+                c.create_text(w-14,y,text=ratio,anchor="e",fill="#8eddec")
+            self.summary.configure(text="Base以外に入った回数　｜　親指キーはタップ・長押しの確定結果を集計")
+        if not supported:
+            self.summary.configure(text="タップ・長押しとコンボの計測には右手ファーム #93 以降が必要です")
 
     def key_label(self, model, layer, pos):
         layers = model["layers"]

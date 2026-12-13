@@ -68,6 +68,27 @@ class OverlayRegression(unittest.TestCase):
                     other.execute("UPDATE counts SET hits=hits+2")
                 other.close()
                 self.assertEqual(db.lifetime_hits(db.db.execute("PRAGMA data_version").fetchone()[0]),12)
+                for event in [("keys_sample",0),("resolved",(1,b,0)),("layer_event",(17,now+3)),
+                              ("resolved",(2,b,0)),("layer_event",(17,now+3.1)),
+                              ("layer_event",(1,now+3.2)),("resolved",(3,4,0)),("resolved",(3,255,0))]:
+                    app.events.put(event)
+                ui.poll()
+                self.assertEqual(db.db.execute("SELECT kind,idx,hits FROM actions WHERE kind>0 OR idx=4 ORDER BY kind").fetchall(),
+                                 [(0,4,1),(1,b,1),(2,b,1),(3,4,1)])
+                ui.coach.strike(now+5,True)
+                ui.coach.update_wave(now+15)
+                self.assertEqual(ui.coach.combo,0)
+                ui.coach.strike(now+16,True)
+                ui.coach.strike(now+27,True)
+                self.assertEqual(ui.coach.combo,1)
+                ui.open_stats()
+                root.update_idletasks()
+                s = ui.stats_window
+                for view,label in [("レイヤー使用","Backspace"),("コンボ"," + ")]:
+                    s.view.set(view)
+                    s.draw()
+                    self.assertTrue(any(label in s.canvas.itemcget(i,"text") for i in s.canvas.find_all() if s.canvas.type(i)=="text"))
+                ui.close_panels()
                 ui.toggle_trainer()
                 ui.trainer.start()
                 current = ui.trainer

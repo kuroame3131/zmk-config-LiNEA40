@@ -301,7 +301,9 @@ async def follow(attempt=0, get_preferences=preferences):
             def notify_keys(sender, args, active=gate, seq=keys_version):
                 if active[0]:
                     value = bytes(args.characteristic_value)
-                    if len(value) == 8:
+                    if len(value) == 4 and value[0] == 0xa1:
+                        events.put(("resolved", tuple(value[1:])))
+                    elif len(value) == 8:
                         seq[0] += 1
                         events.put(("keys", (int.from_bytes(value, "little"), time.monotonic())))
 
@@ -789,9 +791,11 @@ class Overlay:
                 self.waiting = False
                 self.diagnostics.write("配列受信")
                 ball_modes = value.get("trackball")
+                stats_version = value.get("action_stats",0)
                 if value.get("layers") == self.snapshot["layers"] and value.get("positions") == self.snapshot["positions"]:
                     value = {**self.snapshot, **value}
                 value["trackball"] = ball_modes
+                value["action_stats"] = stats_version
                 self.pressed = 0
                 self.flash_until.clear()
                 self.model = value
@@ -808,6 +812,13 @@ class Overlay:
                     except sqlite3.Error as exc:
                         self.record_failed(exc)
                 self.choices()
+            elif kind == "resolved":
+                if self.usage and self.recording.get() and self.live and not self.waiting:
+                    try:
+                        self.usage.resolved(*value)
+                    except sqlite3.Error as exc:
+                        self.record_failed(exc)
+                continue
             elif kind == "keys_reset":
                 self.reset_input_state()
                 continue
@@ -876,6 +887,11 @@ class Overlay:
                     self.diagnostics.write("実機接続")
                 if self.usage and self.recording.get() and self.live and value != self.mask:
                     self.usage.layer_changed(value.bit_length()-1,stamp)
+                    if stamp is not None:
+                        try:
+                            self.usage.layer_entries(value & ~self.mask)
+                        except sqlite3.Error as exc:
+                            self.record_failed(exc)
                 changed |= not self.live or self.mask != value
                 self.mask, self.live = value, True
                 self.record_status()
