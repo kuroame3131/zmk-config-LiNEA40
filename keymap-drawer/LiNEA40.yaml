@@ -174,11 +174,11 @@ layers:
   - ミュート
   - 音量-
   - 音量+
-  - タスクビュー
   - 仮想Desk←
+  - タスクビュー
   - ↑
-  - 仮想Desk→
   - デスクトップ
+  - 仮想Desk→
   - Alt+TAB
   - Sft+Alt+TAB
   - 範囲SS
