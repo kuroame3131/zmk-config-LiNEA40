@@ -363,7 +363,8 @@ async def follow(attempt=0, get_preferences=preferences):
                 if now < next_read:
                     await asyncio.sleep(0.12)
                     continue
-                next_read = now + 3
+                # Notifications carry live input. Keep the fallback below the 25s watchdog.
+                next_read = now + (12 if keys_token is not None else 3)
                 before = version[0]
                 value = await read(char)
                 if len(value) != 4:
@@ -373,6 +374,7 @@ async def follow(attempt=0, get_preferences=preferences):
                     before_keys = keys_version[0]
                     sample = await read(keys)
                     if sample is None:
+                        next_read = now + 3
                         if not profile_waiting and keys_version[0] == before_keys:
                             profile_waiting = True
                             events.put(("keys_reset", None))

@@ -12,7 +12,13 @@ import app
 
 
 class MultiHost(unittest.TestCase):
+    def test_active_host_limits_reads(self):
+        self.run_session(False)
+
     def test_inactive_host_keeps_session_then_resumes(self):
+        self.run_session(True)
+
+    def run_session(self, inactive):
         def reply(value=b"", status=0, error=None):
             return SimpleNamespace(value=value, status=status, protocol_error=error)
 
@@ -25,6 +31,8 @@ class MultiHost(unittest.TestCase):
         layout = characteristic(app.LAYOUT,[reply(bytes((0,1))+zlib.compress(b"{}"))])
         state = characteristic(app.STATE,[reply(bytes((1,0,0,0)))]*3)
         keys = characteristic(app.KEYS,[reply(status=1,error=8), reply(status=1,error=8), reply(bytes(8))])
+        if not inactive:
+            keys.read_value_with_cache_mode_async.side_effect = [reply(bytes(8))]*3
         service = Mock()
         service.open_async = AsyncMock(return_value=0)
         service.get_characteristics_with_cache_mode_async = AsyncMock(return_value=SimpleNamespace(
@@ -49,16 +57,26 @@ class MultiHost(unittest.TestCase):
         gatt.GattOpenStatus = SimpleNamespace(SUCCESS=0,ALREADY_OPENED=1)
         gatt.GattSharingMode = SimpleNamespace(SHARED_READ_AND_WRITE=0)
         events = queue.Queue()
+        clock = iter([0,4,8,12] if inactive else [0,3,6,9,12,15,18,21,24,25])
+        ticks = []
+        def tick():
+            ticks.append(next(clock))
+            return ticks[-1]
         def prefs():
             if keys.read_value_with_cache_mode_async.await_count == 3:
                 raise asyncio.CancelledError
             return True,False
         with patch.dict(sys.modules,mods), patch.object(app,"events",events), patch.object(
-                app,"time",SimpleNamespace(monotonic=Mock(side_effect=[0,4,8,12]))):
+                app,"time",SimpleNamespace(monotonic=tick)):
             with self.assertRaises(asyncio.CancelledError):
                 asyncio.run(app.follow(0,prefs))
         records = list(events.queue)
         statuses = [v for k,v in records if k=="key_status"]
+        if not inactive:
+            self.assertEqual(ticks[-1],25)
+            self.assertEqual(state.read_value_with_cache_mode_async.await_count,3)
+            self.assertEqual(records.count(("keys_sample",0)),3)
+            return
         self.assertEqual(statuses.count("別プロファイル待機"),1)
         self.assertEqual(statuses[-2:],["別プロファイル待機","対応"])
         self.assertIn(("keys_sample",0),records)
